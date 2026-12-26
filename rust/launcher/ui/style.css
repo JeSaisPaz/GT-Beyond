@@ -1,0 +1,196 @@
+/* The look of the game's own menus: black gloss under a thin light, wide lettering, pale blue values,
+   a light blue bar for the choice, and orange for what the home menu has selected. */
+
+/* M PLUS 1p, 13 % wider, like the game's lettering. */
+@font-face { font-family: "GT Beyond Wide"; src: url("/fonts/GTBeyondWide-Regular.ttf"); font-weight: 400; }
+@font-face { font-family: "GT Beyond Wide"; src: url("/fonts/GTBeyondWide-Medium.ttf"); font-weight: 600; }
+/* Chinese, which it has no shapes for here. */
+@font-face { font-family: "Noto SC"; src: url("/fonts/NotoSansSC-Regular.otf"); }
+
+:root {
+  --ink: #eceded;
+  --text: #c3c5c7;
+  --muted: #8d9093;
+  --blue: #b4d8e8;
+  --rule: #55585b;
+  --bad: #ff8078;
+  --good: #8fd07a;
+  --choice: linear-gradient(#93cbe6, #3f98c8);
+  --button: linear-gradient(#4a4c4f, #242527 48%, #101112 52%, #1c1d1f);
+  --shine: inset 0 1px 0 rgb(255 255 255 / 0.22);
+  /* The fine mesh of the Options pages. */
+  --mesh: radial-gradient(rgb(255 255 255 / 0.05) 0.8px, transparent 1px) 0 0 / 4px 4px;
+  color-scheme: dark;
+  font: 400 clamp(14px, 2.35vmin, 34px) / 1.35 "GT Beyond Wide", "Noto SC", "DejaVu Sans", sans-serif;
+}
+:root:lang(zh) { line-height: 1.5; line-break: strict; }
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+body {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  color: var(--ink);
+  background: var(--mesh), linear-gradient(#0b0b0c, #050505 45%, #0d0d0e 70%, #37393b);
+  user-select: none;
+  cursor: url("/icons/cursor.svg") 12 2, default;
+}
+
+h1, h2 { font-weight: 400; text-wrap: balance; }
+h1 { font-size: 1.7rem; line-height: 1.25; }
+h2 { font-size: 1.15rem; line-height: 1.3; }
+
+/* The page's name on a lit bar. */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  height: 3.4rem;
+  padding: 0 2rem;
+  background: var(--mesh), linear-gradient(#2c2e30, #0c0c0d 55%, #050505);
+  border-bottom: 1px solid var(--rule);
+  box-shadow: 0 1px 0 #000, 0 0.4rem 0.8rem rgb(0 0 0 / 0.5);
+}
+.topbar h1 { font-size: 1.4rem; text-shadow: 0 2px 2px #000; }
+.topbar .logo { height: 1.1rem; }
+.step { margin-left: auto; color: var(--text); }
+
+/* Buttons: black gloss; the light blue bar is the choice. */
+button { font: inherit; color: inherit; border: 0; background: none; cursor: inherit; }
+button:focus { outline: none; }
+button:disabled { opacity: 0.45; }
+.small, .plain, .tile, .keyboard button {
+  min-height: 2.1rem;
+  padding: 0 1rem;
+  border: 1px solid #000;
+  border-radius: 0.2rem;
+  background: var(--button);
+  box-shadow: var(--shine), 0 1px 3px rgb(0 0 0 / 0.7);
+  text-shadow: 0 1px 1px #000;
+}
+.tile { min-height: 2.6rem; padding: 0 1.6rem; font-size: 1.1rem; }
+.small:focus, .plain:focus, .tile:focus, .keyboard button:focus { color: #0a0f12; background: var(--choice); text-shadow: none; }
+
+/* A name in the game's white bubble; its tip points at what it names. */
+.balloon {
+  position: absolute;
+  padding: 0.2em 0.7em 0.25em;
+  white-space: nowrap;
+  color: #101112;
+  background: linear-gradient(#fdfdfd, #d5d6d8);
+  border-radius: 0.25em;
+  box-shadow: 0 0.15em 0.5em rgb(0 0 0 / 0.7);
+}
+.balloon::after { content: ""; position: absolute; top: 100%; left: 50%; margin-left: -0.4em; border: 0.4em solid transparent; border-top-color: #d5d6d8; }
+
+/* The arrow stands by what is selected, as on the PSP; the mouse has its own. */
+.arrow-sprite { position: fixed; z-index: 2; width: 1.7rem; height: 1.7rem; margin: -0.55rem 0 0 -0.55rem; transform: rotate(-24deg); pointer-events: none; }
+.home .arrow-sprite { width: calc(var(--u) * 15); height: calc(var(--u) * 15); }
+body[data-pointer] .arrow-sprite { display: none; }
+
+/* First start: words on the left; on the right a tray, empty until the disc is there. */
+.stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); align-items: center; padding: 1.2rem 5rem; min-height: 0; }
+[data-screen="first"] .stage:has([data-show][hidden]) { background: url("/icons/disc-tray.svg") right 6vw center / 38vw auto no-repeat; }
+.stage .panel { display: flex; flex-direction: column; align-items: flex-start; gap: 1rem; width: min(25rem, 100%); }
+.stage .panel[hidden] { display: none; }
+.need { color: var(--text); }
+.stage .tile { margin-top: 0.5rem; }
+
+.result { width: 100%; min-height: 6rem; display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.5rem; }
+.disc:empty { display: none; }
+.detail { color: var(--text); overflow-wrap: anywhere; }
+[data-verdict="good"] .disc { color: var(--good); }
+[data-verdict="bad"] .headline { color: var(--bad); }
+
+.progress { display: none; align-items: center; gap: 1rem; margin-top: 0.5rem; }
+[data-verdict="busy"] .progress { display: flex; }
+[data-percent], [data-show-percent] { min-width: 3.2rem; text-align: right; font-variant-numeric: tabular-nums; color: var(--blue); }
+progress { appearance: none; flex: 1; width: 100%; height: 0.7rem; border: 1px solid #6b6e71; background: #000; }
+progress::-webkit-progress-bar { background: #000; }
+progress::-webkit-progress-value { background: var(--choice); }
+
+/* While the game is built: the disc's cars, one after the other, each on the tray. The picture's row
+   gives way in a small window. */
+.stage .show { justify-self: center; align-items: center; width: min(44rem, 100%); height: 100%; gap: 0.6rem; justify-content: center; text-align: center; }
+.show > * { flex-shrink: 0; }
+.show > .show-picture {
+  flex: 1 1 11rem;
+  min-height: 0;
+  max-height: 19rem;
+  max-width: 100%;
+  padding-bottom: 1rem;
+  object-fit: contain;
+  background: url("/icons/tray-race.svg") bottom / contain no-repeat;
+}
+.show-picture[hidden] { display: none; }
+.show-name { font-size: 1.25rem; }
+.show-fact { max-height: 2.75em; overflow: hidden; color: var(--text); }
+.show-name:empty, .show-fact:empty, .show-problem:empty { display: none; }
+.show-bar { display: flex; align-items: center; gap: 1rem; width: 100%; }
+.show-problem { color: var(--bad); overflow-wrap: anywhere; max-height: 5.5em; overflow-y: auto; }
+
+/* Dialogs: the page goes dark, a hairline frame holds the question. */
+dialog.panel {
+  margin: auto;
+  color: var(--ink);
+  background: var(--mesh), linear-gradient(#0d0d0e, #050505 60%, #1a1b1c);
+  border: 1px solid #4a4c4f;
+  box-shadow: 0 0 0 1px #000, 0 1.5rem 4rem #000;
+}
+dialog::backdrop { background: rgb(0 0 0 / 0.78); }
+
+.files { width: min(42rem, 94vw); height: min(30rem, 88vh); overflow: hidden; }
+.files[open] { display: grid; grid-template-rows: auto 1fr auto auto; }
+.files header { padding: 0.8rem 1.5rem; border-bottom: 1px solid var(--rule); background: linear-gradient(#2c2e30, #0c0c0d); }
+.files-path { color: var(--muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+.files-list { overflow-y: auto; padding: 0.5rem 0; min-height: 0; }
+.files-empty { color: var(--text); padding: 0.75rem 1.5rem; }
+.files-problem { color: var(--bad); padding: 0 1.5rem 0.75rem; }
+.files-problem:empty { display: none; }
+
+.row { display: flex; align-items: center; gap: 0.75rem; width: 100%; min-height: 2.4rem; padding: 0 1.5rem; text-align: left; color: var(--blue); border-bottom: 1px solid rgb(255 255 255 / 0.1); }
+.row:focus { color: #0a0f12; background: var(--choice); }
+.row:focus * { color: inherit; }
+.row-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-size { color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+.glyph { flex: none; width: 1.25rem; height: 1.25rem; background: center / contain no-repeat; }
+.row:focus .glyph { filter: brightness(0.2); }
+.glyph-dir { background-image: url("/icons/folder.svg"); }
+.glyph-file { background-image: url("/icons/disc.svg"); }
+.glyph-up { background-image: url("/icons/up.svg"); }
+
+.ask { width: min(34rem, 92vw); max-height: 90vh; padding: 2rem 2rem 1.6rem; text-align: center; }
+.ask[open] { display: flex; flex-direction: column; gap: 0.75rem; }
+.ask-lines { display: flex; flex-direction: column; gap: 0.5rem; overflow-y: auto; min-height: 0; color: var(--text); overflow-wrap: anywhere; user-select: text; }
+.ask-lines:empty { display: none; }
+.ask-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; margin-top: 1.2rem; }
+
+.keyboard-dialog { padding: 1.5rem; }
+.keyboard { display: flex; flex-direction: column; gap: 0.3rem; }
+.keyboard > div { display: flex; justify-content: center; gap: 0.3rem; }
+.keyboard button { min-width: 2.4rem; padding: 0 0.75rem; }
+.keyboard-field { min-height: 2.6rem; padding: 0.5rem 0.75rem; margin: 0.4rem 0 0.6rem; font-size: 1.1rem; color: var(--blue); background: #000; border: 1px solid var(--rule); white-space: pre; }
+
+/* What the keys do. */
+.hints { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.25rem 1.4rem; font-size: 0.85rem; color: var(--text); }
+.hints.bottom { align-items: center; min-height: 2.8rem; padding: 0.5rem 2rem; }
+.files .hints { padding: 0.6rem 1.5rem; border-top: 1px solid var(--rule); }
+.hints > span { display: inline-flex; align-items: center; gap: 0.45rem; }
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.5rem;
+  height: 1.4rem;
+  padding: 0 0.4rem;
+  border: 1px solid #6b6e71;
+  border-radius: 0.2rem;
+  font: inherit;
+  font-size: 0.78rem;
+  color: var(--ink);
+  background: #000;
+}
+kbd.pad { padding: 0; border-radius: 50%; }
+kbd.pad.wide { padding: 0 0.5rem; border-radius: 0.75rem; }
+kbd.pad svg { width: 1rem; height: 1rem; fill: none; stroke: currentcolor; stroke-width: 1.5; }
+kbd.pad .dpad { fill: currentcolor; stroke: none; }
+.hints .press:hover { color: var(--ink); }

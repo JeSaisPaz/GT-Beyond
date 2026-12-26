@@ -1,0 +1,19 @@
+{
+  "schema": "gt.profile.v1",
+  "id": "samples",
+  "name": "Samples",
+  "enabled": [
+    "sample-championship",
+    "car-price-spec",
+    "custom-menu-page",
+    "gameplay-tweak",
+    "dev-overlay"
+  ],
+  "order": [
+    "sample-championship",
+    "car-price-spec",
+    "custom-menu-page",
+    "gameplay-tweak",
+    "dev-overlay"
+  ]
+}

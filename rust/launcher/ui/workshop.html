@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GT Beyond</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/mods.css">
+  <link rel="stylesheet" href="/workshop.css">
+  <script type="module" src="/screens/workshop.js"></script>
+</head>
+<body class="garage" data-screen="workshop">
+  <header class="topbar">
+    <h1 data-i18n="workshop.title"></h1>
+    <span class="step" data-account></span>
+  </header>
+
+  <main class="garage-floor">
+    <nav class="toolbar">
+      <button type="button" class="small" data-browse data-i18n="workshop.browse"></button>
+      <button type="button" class="small" data-publish data-i18n="workshop.publish"></button>
+      <button type="button" class="small" data-search data-key="workshop.search"></button>
+      <button type="button" class="small" data-file data-i18n="workshop.file"></button>
+    </nav>
+    <p class="empty" data-note hidden></p>
+
+    <section class="shelf" data-list>
+      <div class="cards cards-grid" data-mods></div>
+      <nav class="pager" data-pager hidden>
+        <button type="button" class="small" data-prev data-i18n="workshop.prev"></button>
+        <span data-pages></span>
+        <button type="button" class="small" data-next data-i18n="workshop.next"></button>
+      </nav>
+    </section>
+
+    <section class="modpage" data-page hidden></section>
+
+    <section class="send" data-send hidden>
+      <p data-i18n="workshop.publish.about"></p>
+      <div class="toolbar">
+        <button type="button" class="small" data-signin data-i18n="workshop.signin"></button>
+        <button type="button" class="small" data-folder data-i18n="workshop.folder" hidden></button>
+      </div>
+      <div class="preset-list" data-mine hidden></div>
+    </section>
+    <p class="status" data-status role="status"></p>
+  </main>
+
+  <footer class="hints bottom" data-hints></footer>
+</body>
+</html>

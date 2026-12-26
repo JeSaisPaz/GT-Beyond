@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GT Beyond</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/mods.css">
+  <script type="module" src="/screens/presets.js"></script>
+</head>
+<body class="garage" data-screen="presets">
+  <header class="topbar">
+    <h1 data-i18n="presets.title"></h1>
+    <span class="step" data-preset></span>
+  </header>
+
+  <main class="garage-floor">
+    <nav class="toolbar">
+      <button type="button" class="small" data-mods data-i18n="mods.title"></button>
+      <button type="button" class="small" data-new data-i18n="presets.new"></button>
+      <button type="button" class="small" data-share data-i18n="presets.share"></button>
+      <button type="button" class="small" data-paste data-i18n="presets.paste"></button>
+      <button type="button" class="small" data-import data-i18n="presets.import"></button>
+      <button type="button" class="small" data-delete data-i18n="presets.delete" hidden></button>
+    </nav>
+    <div class="preset-list panel" data-presets-list></div>
+    <p class="status" data-status role="status"></p>
+  </main>
+
+  <footer class="hints bottom" data-hints></footer>
+</body>
+</html>

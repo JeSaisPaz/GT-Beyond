@@ -1,0 +1,25 @@
+# GT-Beyond: the launcher. One path per line, from the repository root (git pathspecs).
+# Every line must match something; anything not listed here is not published.
+.gitignore
+.github
+LICENSE
+README.md
+THIRD_PARTY.md
+rust/Cargo.toml
+rust/Cargo.lock
+rust/gt-build
+rust/gtcore
+rust/launcher
+third_party/build_ffmpeg.sh
+# The gtts compiler the launcher packs for its lessons.
+api
+tools/adhoc/lib
+tools/adhoc/package.json
+tools/adhoc/package-lock.json
+tools/gtts/compiler
+tools/audio
+tools/release
+# Read by the tests of gtcore and the launcher, and by public_check.py.
+mods/samples
+scan/known_hashes.json
+schemas/mod.schema.json

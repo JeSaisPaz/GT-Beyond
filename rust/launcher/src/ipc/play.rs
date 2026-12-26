@@ -1,0 +1,114 @@
+//! Play from the home screen, and the log of a game that crashed.
+
+use std::path::PathBuf;
+use std::sync::{Mutex, TryLockError};
+
+use gtcore::CoreError;
+use launcher::play::{E_PLAY_BUSY, PadCtl, PlayOutcome, WindowCtl, play as run_game};
+use launcher::setup::Stage;
+use launcher::update::{UpdateReport, update_before_play};
+use serde::Serialize;
+use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri_plugin_opener::OpenerExt;
+
+use super::setup::{Launcher, data_dir};
+use super::shell::Shell;
+
+const E_OPEN: &str = "E_OPEN";
+
+/// `--game-exe`: a developer's game in place of the built one.
+pub struct GameExe(pub Option<PathBuf>);
+
+impl GameExe {
+    /// The first start's stage as the window sees it: there is nothing to build for a
+    /// developer's game. `setup.json` keeps the true one.
+    pub fn stage(&self, stage: Stage) -> Stage {
+        match stage {
+            Stage::Build if self.0.is_some() => Stage::Done,
+            other => other,
+        }
+    }
+}
+
+pub(super) struct Pads(pub(super) AppHandle);
+
+impl PadCtl for Pads {
+    fn set_active(&self, on: bool) {
+        self.0.state::<Shell>().set_active(on);
+    }
+}
+
+pub(super) struct Window(pub(super) WebviewWindow);
+
+impl WindowCtl for Window {
+    // A window that cannot be hidden or shown is no reason not to play.
+    fn hide(&self) {
+        let _ = self.0.hide();
+    }
+
+    fn show(&self) {
+        let _ = self.0.show();
+        let _ = self.0.set_focus();
+    }
+}
+
+/// One game from this window at a time: held while it runs.
+#[derive(Default)]
+pub struct Playing(pub(super) Mutex<()>);
+
+#[derive(Serialize)]
+pub struct Played {
+    #[serde(flatten)]
+    outcome: PlayOutcome,
+    /// What the update before the game did; none without a mod server.
+    update: Option<UpdateReport>,
+}
+
+/// Update the preset's mods, start the game and wait for it, with the launcher out of the way.
+/// `without_mods` starts it with the preset's save and none of its mods.
+#[tauri::command]
+pub async fn play(app: AppHandle, window: WebviewWindow, without_mods: bool) -> Result<Played, CoreError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let playing = app.state::<Playing>();
+        let _one = match playing.0.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Err(CoreError::new(E_PLAY_BUSY, "the game is already running"));
+            }
+        };
+        let data = data_dir()?;
+        // The launcher is not locked while the game runs: other commands still answer.
+        let launcher = app.state::<Launcher>();
+        let (update, plan) = launcher.with(&data, |state| {
+            state.paths.game_exe.clone_from(&app.state::<GameExe>().0);
+            // Whatever goes wrong with the update, the game starts.
+            let update = if state.server.is_empty() || without_mods {
+                None
+            } else {
+                update_before_play(&state.server.clone(), state)
+                    .inspect_err(|e| eprintln!("gt-beyond: mods were not updated: {e}"))
+                    .ok()
+            };
+            let plan = if without_mods { state.prepare_play_without_mods()? } else { state.prepare_play()? };
+            Ok((update, plan))
+        })?;
+        let outcome = run_game(&plan, &Pads(app.clone()), &Window(window))?;
+        launcher.with(&data, |state| {
+            state.after_play();
+            Ok(())
+        })?;
+        Ok(Played { outcome, update })
+    })
+    .await
+    .map_err(|e| CoreError::new("E_JOB", e.to_string()))?
+}
+
+/// Open the game's log in the system's editor. The page names no path: only this file.
+#[tauri::command]
+pub fn open_log(app: AppHandle) -> Result<(), CoreError> {
+    let log = data_dir()?.join("logs").join("play.log");
+    app.opener()
+        .open_path(log.to_string_lossy(), None::<&str>)
+        .map_err(|e| CoreError::new(E_OPEN, format!("{}: {e}", log.display())))
+}

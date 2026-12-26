@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GT Beyond</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/options.css">
+  <script type="module" src="/screens/options.js"></script>
+</head>
+<body class="options" data-screen="options" data-screen-root>
+  <header class="topbar">
+    <h1 data-i18n="options.title"></h1>
+    <nav>
+      <button type="button" class="tab" data-tab="display"></button>
+      <button type="button" class="tab" data-tab="controls"></button>
+      <button type="button" class="tab" data-tab="folders"></button>
+    </nav>
+  </header>
+  <main data-panel></main>
+  <footer>
+    <p class="message" data-message role="status"></p>
+    <span class="hints" data-hints></span>
+    <button type="button" class="small" data-done data-i18n="keyboard.done"></button>
+  </footer>
+</body>
+</html>

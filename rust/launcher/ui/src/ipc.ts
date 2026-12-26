@@ -1,0 +1,431 @@
+// The window's only way to the Rust side (src/ipc/).
+
+import type { Lang } from "./i18n.js";
+
+import type { NavEvent } from "./nav.js";
+
+export interface DiscInfo {
+  disc_id: string;
+  version: string;
+  title: string;
+}
+
+export type DiscCheck =
+  | ({ result: "ok" } & DiscInfo)
+  | ({ result: "wrong_disc" } & DiscInfo)
+  | { result: "not_psp" }
+  | { result: "damaged"; file: string };
+
+export interface Entry {
+  name: string;
+  path: string;
+  kind: "up" | "dir" | "file";
+  size: number;
+}
+
+export interface Listing {
+  /** The folder listed: what "" stood for, too. */
+  path: string;
+  entries: Entry[];
+}
+
+export interface CoreError {
+  code: string;
+  message: string;
+}
+
+export interface Progress {
+  done: number;
+  total: number;
+}
+
+/** `<data>/setup.json`: how far the first start is. */
+export interface SetupState {
+  schema: string;
+  stage: "copy" | "art" | "build" | "save_import" | "done";
+  iso: string | null;
+}
+
+export interface ShellInfo {
+  version: string;
+  /** The language the player set, else this computer's. */
+  lang: Lang;
+}
+
+interface Tauri {
+  core: {
+    invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+    convertFileSrc(path: string, protocol: string): string;
+  };
+  event: { listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<() => void> };
+}
+
+declare global {
+  interface Window {
+    __TAURI__: Tauri;
+  }
+}
+
+/** The folders and disc images in `path`; the home folder for "". */
+/** The folders and the disc images, or with `pack` the zip files, or with `mods` the mod packages. */
+export const listDir = (path: string, pack = false, mods = false): Promise<Listing> =>
+  window.__TAURI__.core.invoke("list_dir", mods ? { path, pack, mods } : { path, pack });
+
+export const checkDisc = (path: string): Promise<DiscCheck> => window.__TAURI__.core.invoke("check_disc", { path });
+
+export const setupState = (): Promise<SetupState | null> => window.__TAURI__.core.invoke("setup_state");
+
+export const copyDisc = (path: string): Promise<void> => window.__TAURI__.core.invoke("copy_disc", { path });
+
+/** Unpacks what the build reads and converts the disc's art, with its texts in `lang`. */
+export const convertArt = (lang: Lang): Promise<void> => window.__TAURI__.core.invoke("convert_art", { lang });
+
+export const cancelJob = (): Promise<void> => window.__TAURI__.core.invoke("cancel_job");
+
+export const onProgress = (handler: (progress: Progress) => void): Promise<() => void> =>
+  window.__TAURI__.event.listen<Progress>("job-progress", (event) => handler(event.payload));
+
+/** A car of the show: its picture's art key, and what the disc says about it. */
+export interface Slide {
+  key: string;
+  name: string | null;
+  fact: string | null;
+}
+
+export interface BuildProgress {
+  phase: string;
+  fraction: number;
+  /** Seconds still to go, once that can be told. */
+  left: number | null;
+}
+
+/** Build the game, unless the current build stands. `cancelJob` stops it. */
+export const startBuild = (): Promise<void> => window.__TAURI__.core.invoke("start_build");
+
+export const checkBuilder = (): Promise<void> => window.__TAURI__.core.invoke("check_builder");
+
+export const showCars = (): Promise<Slide[]> => window.__TAURI__.core.invoke("show_cars");
+
+export const artPicture = (key: string): Promise<ArrayBuffer> => window.__TAURI__.core.invoke("art_picture", { key });
+
+export const onBuild = (handler: (progress: BuildProgress) => void): Promise<() => void> =>
+  window.__TAURI__.event.listen<BuildProgress>("build-progress", (event) => handler(event.payload));
+
+export const shellInfo = (): Promise<ShellInfo> => window.__TAURI__.core.invoke("shell_info");
+
+/** What the update before a game did: mod ids, and the held update to ask about. */
+export interface UpdateReport {
+  updated: string[];
+  kept_old: [string, unknown][];
+  failed: [string, unknown][];
+  ask: PermissionPrompt | null;
+  /** Mods switched off because the server took their version back. */
+  pulled?: string[];
+  offline: boolean;
+}
+
+/** How a run of the game ended. */
+export type GameEnd =
+  | { result: "closed" }
+  | { result: "no_graphics"; log: string }
+  | { result: "crashed"; status: string; message: string | null; log: string; mods: string[] };
+
+export type PlayOutcome = GameEnd & {
+  update: UpdateReport | null;
+};
+
+/** Start the game; resolves once it has ended and the window is back. */
+export const play = (withoutMods = false): Promise<PlayOutcome> =>
+  window.__TAURI__.core.invoke("play", { withoutMods });
+
+export const openLog = (): Promise<void> => window.__TAURI__.core.invoke("open_log");
+
+export const click = (name: string): Promise<void> => window.__TAURI__.core.invoke("click", { name });
+
+export const homeMusic = (): Promise<void> => window.__TAURI__.core.invoke("home_music");
+
+export const report = (screen: string, key: string, lang: string): Promise<void> =>
+  window.__TAURI__.core.invoke("report", { screen, key, lang });
+
+export const quit = (): Promise<void> => window.__TAURI__.core.invoke("quit");
+
+export const hdPackPage = (): Promise<void> => window.__TAURI__.core.invoke("hd_pack_page");
+
+export const onNav = (handler: (nav: NavEvent) => void): Promise<() => void> =>
+  window.__TAURI__.event.listen<NavEvent>("nav", (event) => handler(event.payload));
+
+/** A controller arrived; its name. */
+export const onPad = (handler: (name: string) => void): Promise<() => void> =>
+  window.__TAURI__.event.listen<string>("pad", (event) => handler(event.payload));
+
+export interface Source {
+  name: string;
+  /** A menu key: it stays where it is. */
+  fixed: boolean;
+}
+
+export interface Binding {
+  button: string;
+  keys: Source[];
+  pads: Source[];
+}
+
+export type ScreenMode = "windowed" | "borderless" | "fullscreen";
+
+/** What the Options page shows: settings.json, controls.ini and the folders. */
+export interface Options {
+  enhanced: boolean;
+  /** Height of the picture on screen, 0 for the monitor's. */
+  resolution: number;
+  screen_mode: ScreenMode;
+  anisotropy: number;
+  fps: number;
+  upscale_textures: number;
+  clear_air: boolean;
+  antialiasing: number;
+  colour_grade: number;
+  bloom: number;
+  vignette: number;
+  /** Part of the name of the card to draw on, "" for the fastest. */
+  graphics_card: string;
+  pad_deadzone: number;
+  steer_sensitivity: number;
+  pedal_full_at: number;
+  mouse_menu: boolean;
+  hd_art: boolean;
+  /** An HD texture pack, "" for none. */
+  hd_textures: string;
+  language: Lang;
+  controls: Binding[];
+  controls_problem: string | null;
+  data: string;
+  disc: string;
+  saves: string;
+  /** The mod server, "" for none. */
+  server: string;
+  movable: boolean;
+}
+
+export type Change =
+  | { setting: "enhanced"; value: boolean }
+  | { setting: "resolution"; value: number }
+  | { setting: "screen_mode"; value: ScreenMode }
+  | { setting: "anisotropy"; value: number }
+  | { setting: "fps"; value: number }
+  | { setting: "upscale_textures"; value: number }
+  | { setting: "clear_air" | "mouse_menu"; value: boolean }
+  | { setting: "antialiasing" | "colour_grade" | "bloom" | "vignette"; value: number }
+  | { setting: "pad_deadzone" | "steer_sensitivity" | "pedal_full_at"; value: number }
+  | { setting: "graphics_card" | "hd_textures"; value: string }
+  | { setting: "hd_art"; value: boolean }
+  | { setting: "language"; value: Lang };
+
+export type Bound = { result: "set"; lost: string[] } | { result: "fixed" } | { result: "unknown" };
+
+export type Folder = "data" | "disc" | "saves";
+
+export const optionsInfo = (): Promise<Options> => window.__TAURI__.core.invoke("options_info");
+
+/** The names of the graphics cards the game can draw on. */
+export const graphicsCards = (): Promise<string[]> => window.__TAURI__.core.invoke("graphics_cards");
+
+export const setOption = (change: Change): Promise<void> => window.__TAURI__.core.invoke("set_option", { change });
+
+export const bindControl = (button: string, source: string): Promise<Bound> =>
+  window.__TAURI__.core.invoke("bind_control", { button, source });
+
+export const resetControls = (): Promise<void> => window.__TAURI__.core.invoke("reset_controls");
+
+export const capturePad = (on: boolean): Promise<void> => window.__TAURI__.core.invoke("capture_pad", { on });
+
+export const onPadButton = (handler: (source: string) => void): Promise<() => void> =>
+  window.__TAURI__.event.listen<string>("pad-button", (event) => handler(event.payload));
+
+export const openFolder = (which: Folder): Promise<void> => window.__TAURI__.core.invoke("open_folder", { which });
+
+export const moveTarget = (chosen: string): Promise<string> => window.__TAURI__.core.invoke("move_target", { chosen });
+
+/** Moves the data folder and starts the launcher again; `cancelJob` stops it. */
+export const moveData = (chosen: string): Promise<void> => window.__TAURI__.core.invoke("move_data", { chosen });
+
+export interface Warning {
+  /** A locale key; `other` is its `{other}`. */
+  key: string;
+  other: string | null;
+}
+
+export interface ModCard {
+  id: string;
+  name: string;
+  version: string;
+  icon: boolean;
+  enabled: boolean;
+  unsafe: boolean;
+  enhancement: boolean;
+  permissions: string[];
+  warnings: Warning[];
+}
+
+export interface PermissionPrompt {
+  mod_id: string;
+  name: string;
+  permissions: string[];
+  unsafe: boolean;
+  enhancement: boolean;
+}
+
+export interface Toggle {
+  /** Names of the mods turned on with it. */
+  also: string[];
+  /** Set when nothing changed because the player has to answer first. */
+  prompt: PermissionPrompt | null;
+}
+
+export interface PresetCard {
+  id: string;
+  name: string;
+  locked: boolean;
+  mods: number;
+}
+
+export interface Presets {
+  active: string;
+  presets: PresetCard[];
+}
+
+export interface SharedCard {
+  id: string;
+  version: string;
+  download: boolean;
+  available: boolean;
+}
+
+export interface Named {
+  id: string;
+  name: string;
+}
+
+export interface ClashCard {
+  first: Named;
+  second: Named;
+  kind: "declared" | "script" | "row" | "file";
+  what: string;
+}
+
+export const modIconUrl = (id: string): string => window.__TAURI__.core.convertFileSrc(id, "modicon");
+
+export const listMods = (preset: string): Promise<ModCard[]> => window.__TAURI__.core.invoke("list_mods", { preset });
+
+export const setEnabled = (id: string, enabled: boolean): Promise<Toggle> =>
+  window.__TAURI__.core.invoke("set_enabled", { id, enabled });
+
+export const moveMod = (id: string, delta: number): Promise<void> =>
+  window.__TAURI__.core.invoke("move_mod", { id, delta });
+
+export const answerPermission = (id: string, accept: boolean): Promise<void> =>
+  window.__TAURI__.core.invoke("answer_permission", { id, accept });
+
+export const listPresets = (): Promise<Presets> => window.__TAURI__.core.invoke("list_presets");
+
+export const createPreset = (name: string, copyFrom: string | null): Promise<string> =>
+  window.__TAURI__.core.invoke("create_preset", { name, copyFrom });
+
+export const selectPreset = (id: string): Promise<void> => window.__TAURI__.core.invoke("select_preset", { id });
+
+export const deletePreset = (id: string): Promise<void> => window.__TAURI__.core.invoke("delete_preset", { id });
+
+export const shareCode = (preset: string): Promise<string> => window.__TAURI__.core.invoke("share_code", { preset });
+
+export const previewCode = (code: string): Promise<SharedCard[]> =>
+  window.__TAURI__.core.invoke("preview_code", { code });
+
+export const applyCode = (code: string, name: string, copyFrom: string | null): Promise<string> =>
+  window.__TAURI__.core.invoke("apply_code", { code, name, copyFrom });
+
+export const clashes = (preset: string): Promise<ClashCard[]> => window.__TAURI__.core.invoke("clashes", { preset });
+
+/** The names of the game's save folders in `dir`. */
+export const findSaves = (dir: string): Promise<string[]> => window.__TAURI__.core.invoke("find_saves", { dir });
+
+export const importSaves = (dir: string): Promise<number> => window.__TAURI__.core.invoke("import_saves", { dir });
+
+/** The save step of the first start is over, imported or skipped. */
+export const finishSaveImport = (): Promise<void> => window.__TAURI__.core.invoke("finish_save_import");
+
+export const setServer = (url: string): Promise<void> => window.__TAURI__.core.invoke("set_server", { url });
+
+export interface LessonRun {
+  /** The game's `[gtts]` lines: what the script did. */
+  trace: string[];
+  /** Why the game did not load the script, if it did not. */
+  skipped: string | null;
+  outcome: GameEnd;
+}
+
+/** Best medal of each passed lesson: 1 bronze, 2 silver, 3 gold. */
+export type Medals = Record<string, number>;
+
+/** Runs the game with this compiled script alone; resolves when the game is closed. */
+export const testLesson = (source: string, adc: number[]): Promise<LessonRun> =>
+  window.__TAURI__.core.invoke("test_lesson", { source, adc });
+export const lessonMedals = (): Promise<Medals> => window.__TAURI__.core.invoke("lesson_medals");
+export const awardMedal = (lesson: string, medal: number): Promise<Medals> =>
+  window.__TAURI__.core.invoke("award_medal", { lesson, medal });
+
+/** A mod of the server, beside what the preset in use has of it. */
+export interface RemoteCard {
+  id: string;
+  name: string;
+  author: string;
+  summary: string;
+  latest_version: string;
+  unsafe: boolean;
+  enhancement: boolean;
+  permissions: string[];
+  /** The version the preset runs. */
+  installed: string | null;
+  update: boolean;
+}
+
+export interface WorkshopPage {
+  mods: RemoteCard[];
+  page: number;
+  per_page: number;
+  total: number;
+}
+
+export interface Added {
+  added: Named[];
+  prompt: PermissionPrompt | null;
+}
+
+export type ReviewState = "pending" | "approved" | "rejected";
+
+export interface Published {
+  id: string;
+  version: string;
+  review_state: ReviewState;
+  review_reason: string | null;
+}
+
+export interface Submission extends Published {
+  name: string;
+  pulled: boolean;
+}
+
+export const workshopSearch = (query: string, page: number): Promise<WorkshopPage> =>
+  window.__TAURI__.core.invoke("workshop_search", { query, page });
+export const workshopMod = (id: string): Promise<RemoteCard> => window.__TAURI__.core.invoke("workshop_mod", { id });
+export const workshopIcon = (id: string, version: string): Promise<ArrayBuffer> =>
+  window.__TAURI__.core.invoke("workshop_icon", { id, version });
+export const workshopInstall = (id: string): Promise<Added> => window.__TAURI__.core.invoke("workshop_install", { id });
+export const workshopPrompt = (ids: string[]): Promise<PermissionPrompt | null> =>
+  window.__TAURI__.core.invoke("workshop_prompt", { ids });
+export const workshopInstallFile = (path: string): Promise<Named> =>
+  window.__TAURI__.core.invoke("workshop_install_file", { path });
+export const workshopUpdate = (): Promise<UpdateReport> => window.__TAURI__.core.invoke("workshop_update");
+export const workshopAccount = (): Promise<string | null> => window.__TAURI__.core.invoke("workshop_account");
+export const workshopSignIn = (): Promise<string> => window.__TAURI__.core.invoke("workshop_sign_in");
+export const workshopPublish = (folder: string): Promise<Published> =>
+  window.__TAURI__.core.invoke("workshop_publish", { folder });
+export const workshopMine = (): Promise<Submission[]> => window.__TAURI__.core.invoke("workshop_mine");

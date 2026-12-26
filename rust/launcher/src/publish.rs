@@ -1,0 +1,272 @@
+//! Publishing: sign in with GitHub through the mod server, then send a mod folder. The sign-in is
+//! the loopback flow (the system's browser comes back to a port of ours), and the session's token
+//! stays in memory: nothing is written down.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use gtcore::job::Job;
+use gtcore::package::pack_dir;
+use gtcore::{CoreError, Manifest, Result, sha256_hex};
+use serde::{Deserialize, Serialize};
+
+use crate::source::{HttpSource, RemoteMod, percent_encode};
+
+pub const E_SIGN_IN: &str = "E_SIGN_IN";
+pub const E_PUBLISH: &str = "E_PUBLISH";
+/// How long the player has to finish signing in in the browser.
+const SIGN_IN_TIME: Duration = Duration::from_secs(5 * 60);
+
+pub struct Session {
+    token: String,
+    /// The GitHub name signed in with.
+    pub login: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Published {
+    pub id: String,
+    pub version: String,
+    /// `pending`, `approved` or `rejected`.
+    pub review_state: String,
+    pub review_reason: Option<String>,
+}
+
+/// One version the player has sent, and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Submission {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub review_state: String,
+    pub review_reason: Option<String>,
+    pub pulled: bool,
+}
+
+/// What the server says about a version's review.
+#[derive(Deserialize)]
+struct Review {
+    #[serde(default)]
+    version: String,
+    #[serde(default = "pending")]
+    review_state: String,
+    #[serde(default)]
+    review_reason: Option<String>,
+    #[serde(default)]
+    pulled: bool,
+}
+
+fn pending() -> String {
+    "pending".to_string()
+}
+
+/// Every version of every mod of the player, whatever its review says.
+pub fn mine(server: &str, session: &Session, job: &Job) -> Result<Vec<Submission>> {
+    #[derive(Deserialize)]
+    struct Mine {
+        mods: Vec<Own>,
+    }
+    #[derive(Deserialize)]
+    struct Own {
+        mod_data: RemoteMod,
+        versions: Vec<Review>,
+    }
+    let failed = |why: String| CoreError::new(E_PUBLISH, why);
+    let source = HttpSource::new(server, same_job(job))?;
+    let (status, answer) = source.get_signed("me/mods", &session.token)?;
+    if status != 200 {
+        return Err(failed(server_said(status, &answer)));
+    }
+    let mine: Mine = serde_json::from_slice(&answer).map_err(|e| failed(e.to_string()))?;
+    Ok(mine
+        .mods
+        .into_iter()
+        .flat_map(|own| {
+            let (id, name) = (own.mod_data.id, own.mod_data.name);
+            own.versions.into_iter().map(move |v| Submission {
+                id: id.clone(),
+                name: name.clone(),
+                version: v.version,
+                review_state: v.review_state,
+                review_reason: v.review_reason,
+                pulled: v.pulled,
+            })
+        })
+        .collect())
+}
+
+/// A second handle on `job`: the same cancel flag, no progress.
+fn same_job(job: &Job) -> Job {
+    Job::with_cancel(job.cancel.clone(), |_, _| {})
+}
+
+fn sign_in_failed(why: impl std::fmt::Display) -> CoreError {
+    CoreError::new(E_SIGN_IN, format!("signing in did not work: {why}"))
+}
+
+fn nonce() -> String {
+    // Each RandomState is seeded from the system's random numbers.
+    let part = || RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", part(), part())
+}
+
+/// Signs in at `server`. `open` shows an address to the player in their browser; the call then
+/// waits for the browser to come back, until `job` is cancelled.
+pub fn sign_in(server: &str, job: &Job, open: impl FnOnce(&str) -> Result<()>) -> Result<Session> {
+    let source = HttpSource::new(server, same_job(job))?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(sign_in_failed)?;
+    listener.set_nonblocking(true).map_err(sign_in_failed)?;
+    let port = listener.local_addr().map_err(sign_in_failed)?.port();
+    let state = nonce();
+    // PKCE: only whoever knows the verifier can trade the code the browser brings back.
+    let verifier = format!("{}{}", nonce(), nonce());
+    let back = format!("http://127.0.0.1:{port}/cb");
+    open(&format!(
+        "{}/auth/github/start?redirect_uri={}&state={state}&code_challenge={}",
+        server.trim_end_matches('/'),
+        percent_encode(&back),
+        sha256_hex(verifier.as_bytes())
+    ))?;
+    let code = wait_for_code(&listener, &state, job)?;
+
+    #[derive(Serialize)]
+    struct Exchange<'a> {
+        code: &'a str,
+        code_verifier: &'a str,
+    }
+    #[derive(Deserialize)]
+    struct User {
+        login: String,
+    }
+    #[derive(Deserialize)]
+    struct Signed {
+        token: String,
+        user: User,
+    }
+    let body = serde_json::to_vec(&Exchange { code: &code, code_verifier: &verifier }).expect("serializes");
+    let (status, answer) = source.post("auth/exchange", None, "application/json", &body)?;
+    if status != 200 {
+        return Err(sign_in_failed(server_said(status, &answer)));
+    }
+    let signed: Signed = serde_json::from_slice(&answer).map_err(sign_in_failed)?;
+    Ok(Session { token: signed.token, login: signed.user.login })
+}
+
+/// The one-time code the browser brings back to our port.
+fn wait_for_code(listener: &TcpListener, state: &str, job: &Job) -> Result<String> {
+    let until = Instant::now() + SIGN_IN_TIME;
+    loop {
+        job.check()?;
+        if Instant::now() >= until {
+            return Err(sign_in_failed("the browser did not come back in time"));
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if let Some(code) = answer_browser(stream, state).map_err(sign_in_failed)? {
+                    return Ok(code);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(sign_in_failed(e)),
+        }
+    }
+}
+
+/// Reads one request; a code only from `/cb` with our state.
+fn answer_browser(mut stream: TcpStream, state: &str) -> io::Result<Option<String>> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line)?;
+    let query = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|target| target.strip_prefix("/cb?"))
+        .unwrap_or_default();
+    let value = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| percent_decode(value))
+    };
+    let code = value("code").filter(|_| value("state").as_deref() == Some(state));
+    let (status, text) = match code {
+        Some(_) => ("200 OK", "You are signed in. Go back to GT Beyond."),
+        None => ("404 Not Found", "Nothing here."),
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        text.len()
+    )?;
+    Ok(code)
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes.get(at + 1..at + 3).and_then(|h| std::str::from_utf8(h).ok());
+        match (bytes[at], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The server's reason: its error message, else what its scan found.
+fn server_said(status: u16, answer: &[u8]) -> String {
+    let value: serde_json::Value = serde_json::from_slice(answer).unwrap_or_default();
+    let message = value["error"]["message"].as_str().map(str::to_string);
+    let found = value["violations"].as_array().map(|all| {
+        all.iter()
+            .filter_map(|v| Some(format!("{}: {}", v["path"].as_str()?, v["message"].as_str()?)))
+            .collect::<Vec<_>>()
+            .join("; ")
+    });
+    message.or(found).unwrap_or_else(|| format!("the server answered {status}"))
+}
+
+/// Packs the mod in `folder` and sends it: a new mod, or a new version of one of ours.
+pub fn publish(server: &str, session: &Session, folder: &Path, job: &Job) -> Result<Published> {
+    let failed = |why: String| CoreError::new(E_PUBLISH, why);
+    let manifest = Manifest::load(folder)?;
+    let package = std::env::temp_dir().join(format!("gt-beyond-publish-{}.gtmod", nonce()));
+    let packed = pack_dir(folder, &package).and_then(|_| {
+        std::fs::read(&package).map_err(|e| failed(format!("{}: {e}", package.display())))
+    });
+    let _ = std::fs::remove_file(&package);
+    let bytes = packed?;
+    let source = HttpSource::new(server, same_job(job))?;
+    let kind = "application/octet-stream";
+    let (mut status, mut answer) = source.post("mods", Some(&session.token), kind, &bytes)?;
+    // Only "that mod is there already": the other refusals of a 409 (a quota) are the answer.
+    let exists = |body: &[u8]| serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| v["error"]["code"] == "mod_exists");
+    if status == 409 && exists(&answer) {
+        let versions = format!("mods/{}/versions", percent_encode(&manifest.id));
+        (status, answer) = source.post(&versions, Some(&session.token), kind, &bytes)?;
+    }
+    if !matches!(status, 200 | 201) {
+        return Err(failed(server_said(status, &answer)));
+    }
+    let review: Review = serde_json::from_slice(&answer).map_err(|e| failed(e.to_string()))?;
+    Ok(Published {
+        id: manifest.id,
+        version: manifest.version,
+        review_state: review.review_state,
+        review_reason: review.review_reason,
+    })
+}

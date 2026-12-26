@@ -1,0 +1,50 @@
+// The game's drop-down list: opened under a field, the current value selected.
+
+import { pushScope } from "../nav.js";
+
+export interface Choice<T> {
+  value: T;
+  label: string;
+}
+
+/** The chosen value; null when left with circle or a click outside. */
+export function dropdown<T>(field: HTMLElement, choices: Choice<T>[], current: T): Promise<T | null> {
+  const { promise, resolve } = Promise.withResolvers<T | null>();
+  const list = document.createElement("dialog");
+  list.className = "dropdown";
+  let picked: T | null = null;
+  const rows = choices.map(({ value, label }) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.textContent = label;
+    row.dataset.key = field.dataset.key ?? "";
+    if (value === current) row.dataset.current = "true";
+    row.addEventListener("click", () => {
+      picked = value;
+      list.close();
+    });
+    return row;
+  });
+  list.append(...rows);
+  list.addEventListener("click", (event) => {
+    if (event.target === list) list.close();
+  });
+
+  const pop = pushScope({ root: list, back: () => list.close() });
+  list.addEventListener("close", () => {
+    pop();
+    list.remove();
+    field.focus();
+    resolve(picked);
+  });
+  document.body.append(list);
+  list.showModal();
+  const box = field.getBoundingClientRect();
+  list.style.minWidth = `${box.width}px`;
+  list.style.left = `${box.left}px`;
+  // Under the field, or above it near the bottom of the window.
+  const below = box.bottom + list.offsetHeight <= window.innerHeight;
+  list.style.top = `${below ? box.bottom : box.top - list.offsetHeight}px`;
+  (rows.find((r) => r.dataset.current) ?? rows[0])?.focus();
+  return promise;
+}

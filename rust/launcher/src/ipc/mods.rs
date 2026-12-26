@@ -1,0 +1,570 @@
+//! Mods, presets and save import. Every command runs off the UI thread on the
+//! window's one `LauncherState`; names and descriptions go back as plain data.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use gtcore::launch::{BUILTIN_MODS, VANILLA_ID, select, valid_profile_id};
+use gtcore::resolver::{ClashKind, find_clashes};
+use gtcore::saves::find_psp_saves;
+use gtcore::{CoreError, Manifest, Result};
+use launcher::setup::{SetupState, Stage};
+use launcher::share::{apply_share, encode_share, plan_share};
+use launcher::source::{HttpSource, ModSource, NoServer};
+use launcher::state::{LauncherState, PermissionPrompt};
+use serde::Serialize;
+use tauri::http::{Request, Response, StatusCode, header};
+use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Wry};
+
+use super::setup::{Jobs, Launcher, data_dir, job};
+
+const E_JOB: &str = "E_JOB";
+const ICON: &str = "icon.png";
+/// A picture larger than this is not shown.
+const MAX_ICON_BYTES: u64 = 1024 * 1024;
+
+/// Something the player should know about a mod: a locale key and its `{vars}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Warning {
+    pub key: &'static str,
+    pub other: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ModCard {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The mod has a picture, served as `modicon://localhost/<id>`.
+    pub icon: bool,
+    pub enabled: bool,
+    #[serde(rename = "unsafe")]
+    pub is_unsafe: bool,
+    pub enhancement: bool,
+    pub permissions: Vec<String>,
+    pub warnings: Vec<Warning>,
+}
+
+fn icon_of(manifest: &Manifest) -> Option<PathBuf> {
+    let path = Path::new(&manifest.root).join(ICON);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    (meta.is_file() && meta.len() <= MAX_ICON_BYTES).then_some(path)
+}
+
+/// The installed mods as `preset` has them: its enabled ones first, in load
+/// order, then the others, then the folders that could not be read.
+pub fn cards(state: &LauncherState, preset: &str) -> Result<Vec<ModCard>> {
+    let profile = state.store.load(preset)?;
+    let enabled: Vec<&Manifest> = profile
+        .order
+        .iter()
+        .chain(profile.enabled.iter().filter(|id| !profile.order.contains(id)))
+        .filter_map(|id| state.library.get(id, profile.pins.get(id).map(|p| p.version.as_str())))
+        .collect();
+    let running: Vec<Manifest> = enabled.iter().map(|&m| m.clone()).collect();
+    // A patch file that cannot be read shows when the game is started.
+    let clashes = find_clashes(&running).unwrap_or_default();
+    let name_of = |id: &str| state.library.get(id, None).map_or_else(|| id.to_string(), |m| m.name.clone());
+    let others = state
+        .library
+        .mods
+        .keys()
+        .filter(|id| !profile.enabled.contains(id))
+        .filter_map(|id| state.library.get(id, None));
+
+    let mut cards: Vec<ModCard> = enabled
+        .iter()
+        .copied()
+        .chain(others)
+        .filter(|m| !BUILTIN_MODS.contains(&m.id.as_str()))
+        .map(|m| {
+            let on = profile.enabled.contains(&m.id);
+            let mut warnings = Vec::new();
+            let mut warn = |key, other: Option<String>| warnings.push(Warning { key, other });
+            if m.effective_unsafe() {
+                warn("mods.warn.unsafe", None);
+            }
+            if on && !state.grants.granted(&m.id, m) {
+                warn("mods.warn.permission", None);
+            }
+            for dep in &m.depends {
+                if state.library.get(dep, None).is_none() {
+                    warn("mods.warn.missing", Some(dep.clone()));
+                } else if on && !profile.enabled.contains(dep) {
+                    warn("mods.warn.needs", Some(name_of(dep)));
+                }
+            }
+            for clash in clashes.iter().filter(|c| on && (c.first == m.id || c.second == m.id)) {
+                let other = if clash.first == m.id { &clash.second } else { &clash.first };
+                warn("mods.warn.clash", Some(name_of(other)));
+            }
+            ModCard {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                version: m.version.clone(),
+                icon: icon_of(m).is_some(),
+                enabled: on,
+                is_unsafe: m.effective_unsafe(),
+                enhancement: m.enhancement,
+                permissions: m.permissions.clone(),
+                warnings,
+            }
+        })
+        .collect();
+    cards.extend(state.library.errors.iter().map(|(folder, error)| {
+        let name = folder.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        ModCard {
+            id: String::new(),
+            name,
+            version: String::new(),
+            icon: false,
+            enabled: false,
+            is_unsafe: false,
+            enhancement: false,
+            permissions: Vec::new(),
+            warnings: vec![Warning { key: "mods.warn.broken", other: Some(error.message.clone()) }],
+        }
+    }));
+    Ok(cards)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Toggle {
+    /// Names of the mods turned on with it.
+    pub also: Vec<String>,
+    /// Set when nothing changed because the player has to answer first.
+    pub prompt: Option<PermissionPrompt>,
+}
+
+/// Turn a mod of the active preset on (with what it needs) or off.
+pub fn toggle(state: &mut LauncherState, id: &str, enabled: bool) -> Result<Toggle> {
+    if !enabled {
+        state.disable_mod(id)?;
+        return Ok(Toggle { also: Vec::new(), prompt: None });
+    }
+    let needed = state.needed_to_enable(id)?;
+    if let Some(unapproved) = needed.iter().find(|m| !state.grants.granted(&m.id, m)) {
+        let prompt = state.ask_permission(&unapproved.id)?;
+        return Ok(Toggle { also: Vec::new(), prompt });
+    }
+    state.enable_mod(id)?;
+    let also = needed.into_iter().filter(|m| m.id != id).map(|m| m.name).collect();
+    Ok(Toggle { also, prompt: None })
+}
+
+#[derive(Debug, Serialize)]
+pub struct PresetCard {
+    pub id: String,
+    pub name: String,
+    /// Vanilla: cannot be changed or deleted.
+    pub locked: bool,
+    pub mods: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Presets {
+    pub active: String,
+    pub presets: Vec<PresetCard>,
+}
+
+pub fn presets(state: &LauncherState) -> Presets {
+    let presets = state
+        .list_profiles()
+        .into_iter()
+        .map(|p| PresetCard { locked: p.id == VANILLA_ID, mods: p.enabled.len(), id: p.id, name: p.name })
+        .collect();
+    Presets { active: state.active_profile.clone(), presets }
+}
+
+/// A folder name for a preset the player named: ASCII, lower case, not in use.
+fn free_id(state: &LauncherState, name: &str) -> String {
+    let mut slug: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    while slug.contains("--") {
+        slug = slug.replace("--", "-");
+    }
+    let slug = slug.trim_matches('-').chars().take(48).collect::<String>();
+    // "preset-" keeps Windows' device names (con, nul, ...) out.
+    let base = if slug.is_empty() { "preset".to_string() } else { format!("preset-{slug}") };
+    let taken = |id: &str| state.store.profile_path(id).exists();
+    let mut id = base.clone();
+    let mut number = 2;
+    while taken(&id) {
+        id = format!("{base}-{number}");
+        number += 1;
+    }
+    debug_assert!(valid_profile_id(&id));
+    id
+}
+
+/// A new preset named `name`, selected.
+pub fn new_preset(state: &mut LauncherState, name: &str, copy_from: Option<&str>) -> Result<String> {
+    let id = free_id(state, name);
+    state.create_preset(&id, name.trim(), copy_from)?;
+    state.select_profile(&id)?;
+    Ok(id)
+}
+
+#[derive(Debug, Serialize)]
+pub struct SharedCard {
+    pub id: String,
+    pub version: String,
+    /// Has to be downloaded.
+    pub download: bool,
+    pub available: bool,
+}
+
+/// What a share code holds, before anything is installed.
+pub fn preview(state: &LauncherState, src: &dyn ModSource, code: &str) -> Result<Vec<SharedCard>> {
+    let plan = plan_share(code, src, &state.library)?;
+    Ok(plan
+        .mods
+        .iter()
+        .map(|m| SharedCard {
+            id: m.id.clone(),
+            version: m.version.clone(),
+            download: plan.install.iter().any(|v| v.id == m.id),
+            available: !plan.unavailable.contains(m),
+        })
+        .collect())
+}
+
+/// A new preset holding the mods of `code`. Nothing is left behind on failure.
+pub fn apply(
+    state: &mut LauncherState,
+    src: &dyn ModSource,
+    code: &str,
+    name: &str,
+    copy_from: Option<&str>,
+) -> Result<String> {
+    let plan = plan_share(code, src, &state.library)?;
+    if !plan.unavailable.is_empty() {
+        // The same refusal `apply_share` gives, before a preset is made.
+        apply_share(&plan, src, state)?;
+    }
+    let before = state.active_profile.clone();
+    let id = new_preset(state, name, copy_from)?;
+    if let Err(e) = apply_share(&plan, src, state) {
+        state.select_profile(&before)?;
+        state.delete_preset(&id)?;
+        return Err(e);
+    }
+    Ok(id)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Named {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ClashCard {
+    pub first: Named,
+    pub second: Named,
+    pub kind: &'static str,
+    /// The script target, table record or file; empty for a declared conflict.
+    pub what: String,
+}
+
+/// Every pair of enabled mods of `preset` that change the same thing.
+pub fn clash_cards(state: &LauncherState, preset: &str) -> Result<Vec<ClashCard>> {
+    let manifests = select(&state.store.load(preset)?, &state.library)?;
+    let named = |id: &str| Named {
+        id: id.to_string(),
+        name: manifests.iter().find(|m| m.id == id).map_or_else(|| id.to_string(), |m| m.name.clone()),
+    };
+    Ok(find_clashes(&manifests)?
+        .into_iter()
+        .map(|clash| {
+            let (kind, what) = match clash.what {
+                ClashKind::Declared => ("declared", String::new()),
+                ClashKind::Script { target } => ("script", target),
+                ClashKind::Row { table, record } => ("row", format!("{table} {record}")),
+                ClashKind::File { path } => ("file", path),
+            };
+            ClashCard { first: named(&clash.first), second: named(&clash.second), kind, what }
+        })
+        .collect())
+}
+
+/// Setup step 5 is over, imported or skipped.
+pub fn finish_import(data: &Path) -> Result<()> {
+    let Some(mut state) = SetupState::load(data)? else { return Ok(()) };
+    if state.stage == Stage::SaveImport {
+        state.stage = Stage::Done;
+        state.save(data)?;
+    }
+    Ok(())
+}
+
+/// Run `work` on the launcher state off the UI thread.
+pub(super) async fn on_state<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&mut LauncherState) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let data = data_dir()?;
+    tauri::async_runtime::spawn_blocking(move || app.state::<Launcher>().with(&data, work))
+        .await
+        .map_err(|e| CoreError::new(E_JOB, e.to_string()))?
+}
+
+/// Like `on_state`, with the mod server of the settings. Cancelled by `cancel_job`.
+pub(super) async fn with_server<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&mut LauncherState, &dyn ModSource) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let job = job(app.clone(), app.state::<Jobs>().start());
+    on_state(app, move |state| {
+        if state.server.is_empty() {
+            work(state, &NoServer)
+        } else {
+            let server = HttpSource::new(&state.server, job)?;
+            work(state, &server)
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_mods(app: AppHandle, preset: String) -> Result<Vec<ModCard>> {
+    on_state(app, move |state| {
+        state.refresh_mods();
+        cards(state, &preset)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<Toggle> {
+    on_state(app, move |state| toggle(state, &id, enabled)).await
+}
+
+#[tauri::command]
+pub async fn move_mod(app: AppHandle, id: String, delta: i32) -> Result<()> {
+    on_state(app, move |state| state.move_mod(&id, delta as isize).map(drop)).await
+}
+
+#[tauri::command]
+pub async fn answer_permission(app: AppHandle, id: String, accept: bool) -> Result<()> {
+    on_state(app, move |state| state.respond_permission_prompt(&id, accept).map(drop)).await
+}
+
+#[tauri::command]
+pub async fn list_presets(app: AppHandle) -> Result<Presets> {
+    on_state(app, |state| Ok(presets(state))).await
+}
+
+#[tauri::command]
+pub async fn create_preset(app: AppHandle, name: String, copy_from: Option<String>) -> Result<String> {
+    on_state(app, move |state| new_preset(state, &name, copy_from.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn select_preset(app: AppHandle, id: String) -> Result<()> {
+    on_state(app, move |state| state.select_profile(&id)).await
+}
+
+#[tauri::command]
+pub async fn delete_preset(app: AppHandle, id: String) -> Result<()> {
+    on_state(app, move |state| state.delete_preset(&id)).await
+}
+
+#[tauri::command]
+pub async fn share_code(app: AppHandle, preset: String) -> Result<String> {
+    on_state(app, move |state| encode_share(&state.store.load(&preset)?, &state.library)).await
+}
+
+#[tauri::command]
+pub async fn preview_code(app: AppHandle, code: String) -> Result<Vec<SharedCard>> {
+    with_server(app, move |state, server| preview(state, server, &code)).await
+}
+
+#[tauri::command]
+pub async fn apply_code(app: AppHandle, code: String, name: String, copy_from: Option<String>) -> Result<String> {
+    with_server(app, move |state, server| apply(state, server, &code, &name, copy_from.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn clashes(app: AppHandle, preset: String) -> Result<Vec<ClashCard>> {
+    on_state(app, move |state| clash_cards(state, &preset)).await
+}
+
+/// The names of the game's save folders in `dir`.
+#[tauri::command]
+pub async fn find_saves(dir: String) -> Result<Vec<String>> {
+    let found = tauri::async_runtime::spawn_blocking(move || find_psp_saves(Path::new(&dir)))
+        .await
+        .map_err(|e| CoreError::new(E_JOB, e.to_string()))??;
+    Ok(found.iter().filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned())).collect())
+}
+
+#[tauri::command]
+pub async fn import_saves(app: AppHandle, dir: String) -> Result<usize> {
+    on_state(app, move |state| state.import_saves(Path::new(&dir))).await
+}
+
+#[tauri::command]
+pub async fn finish_save_import(app: AppHandle) -> Result<()> {
+    let data = data_dir()?;
+    on_state(app, move |_| finish_import(&data)).await
+}
+
+/// Serves `modicon://localhost/<id>`: the newest installed `icon.png` of a mod.
+/// Only an installed mod's id reaches a file.
+pub fn serve_icon(context: UriSchemeContext<'_, Wry>, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
+    let app = context.app_handle().clone();
+    let id = request.uri().path().trim_start_matches('/').to_string();
+    // Off the UI thread: a download may be holding the launcher state.
+    tauri::async_runtime::spawn_blocking(move || {
+        let icon = data_dir().and_then(|data| {
+            app.state::<Launcher>()
+                .with(&data, |state| Ok(state.library.get(&id, None).and_then(icon_of)))
+        });
+        let response = match icon.ok().flatten().and_then(|path| fs::read(path).ok()) {
+            Some(bytes) => Response::builder()
+                .header(header::CONTENT_TYPE, "image/png")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .body(bytes),
+            None => Response::builder().status(StatusCode::NOT_FOUND).body(Vec::new()),
+        };
+        responder.respond(response.expect("static headers"));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use launcher::setup::SETUP_SCHEMA;
+    use launcher::share::E_SHARE_CODE;
+    use launcher::state::LauncherPaths;
+
+    use super::*;
+
+    fn write_mod(root: &Path, id: &str, extra: &str) -> PathBuf {
+        let dir = root.join(format!("src-{id}"));
+        fs::create_dir_all(&dir).unwrap();
+        let toml = format!(
+            "id = \"{id}\"\nname = \"The {id}\"\nversion = \"1.0.0\"\nauthor = \"t\"\ngame = \"{}\"\napi = \"^1\"\n{extra}",
+            gtcore::GAME_ID
+        );
+        fs::write(dir.join("mod.toml"), toml).unwrap();
+        dir
+    }
+
+    fn open(root: &Path) -> LauncherState {
+        let mut paths = LauncherPaths::new(root.join("data"));
+        paths.standard_memstick = root.join("data/memstick");
+        LauncherState::open(paths, None).unwrap()
+    }
+
+    fn keys(card: &ModCard) -> Vec<(&str, Option<&str>)> {
+        card.warnings.iter().map(|w| (w.key, w.other.as_deref())).collect()
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("gt-beyond-mods-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn cards_warn_and_toggling_asks_and_takes_dependencies_along() {
+        let root = temp_root("cards");
+        let mut state = open(&root);
+        let dir = write_mod(&root, "lib", "unsafe = true\n");
+        fs::write(dir.join(ICON), b"png").unwrap();
+        state.install_from_dir(&dir).unwrap();
+        state.install_from_dir(&write_mod(&root, "app", "depends = [\"lib\"]\n")).unwrap();
+        state.install_from_dir(&write_mod(&root, "rival", "conflicts = [\"app\"]\n")).unwrap();
+        state.install_from_dir(&write_mod(&root, "lost", "depends = [\"nowhere\"]\n")).unwrap();
+        fs::create_dir_all(root.join("data/mods/junk")).unwrap();
+        fs::write(root.join("data/mods/junk/mod.toml"), "nonsense [").unwrap();
+        state.refresh_mods();
+        new_preset(&mut state, "Race day!", None).unwrap();
+        assert_eq!(state.active_profile, "preset-race-day");
+
+        // The dependency wants a yes first: nothing is turned on.
+        let first = toggle(&mut state, "app", true).unwrap();
+        assert_eq!(first.prompt.unwrap().mod_id, "lib");
+        assert!(state.store.load("preset-race-day").unwrap().enabled.is_empty());
+        state.respond_permission_prompt("lib", false).unwrap();
+        // Refused, and asked again because the player tries again.
+        assert!(toggle(&mut state, "app", true).unwrap().prompt.is_some());
+        state.respond_permission_prompt("lib", true).unwrap();
+        assert_eq!(toggle(&mut state, "app", true).unwrap().also, ["The lib"]);
+        toggle(&mut state, "rival", true).unwrap();
+        assert_eq!(toggle(&mut state, "lost", true).unwrap_err().code, gtcore::E_DEP_MISSING);
+
+        let cards = cards(&state, "preset-race-day").unwrap();
+        let ids: Vec<&str> = cards.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["lib", "app", "rival", "lost", ""]);
+        assert!(cards[0].icon && cards[0].is_unsafe && !cards[1].icon);
+        assert_eq!(keys(&cards[1]), [("mods.warn.clash", Some("The rival"))]);
+        assert_eq!(keys(&cards[3]), [("mods.warn.missing", Some("nowhere"))]);
+        assert_eq!((cards[4].name.as_str(), cards[4].warnings[0].key), ("junk", "mods.warn.broken"));
+
+        let clashes = clash_cards(&state, "preset-race-day").unwrap();
+        assert_eq!(clashes.len(), 1);
+        assert_eq!((clashes[0].first.name.as_str(), clashes[0].second.name.as_str()), ("The app", "The rival"));
+        assert_eq!(clashes[0].kind, "declared");
+        toggle(&mut state, "lib", false).unwrap();
+        assert!(keys(&super::cards(&state, "preset-race-day").unwrap()[0]).contains(&("mods.warn.needs", Some("The lib"))));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn names_become_free_folder_names_and_presets_are_listed() {
+        let root = temp_root("names");
+        let mut state = open(&root);
+        for (name, id) in [("Con", "preset-con"), ("Con", "preset-con-2"), ("中文", "preset"), ("../..", "preset-2")] {
+            assert_eq!(new_preset(&mut state, name, Some("vanilla")).unwrap(), id);
+        }
+        let listed = presets(&state);
+        assert_eq!(listed.active, "preset-2");
+        assert!(listed.presets[0].locked && listed.presets[0].id == "vanilla");
+        assert_eq!(listed.presets.len(), 5);
+        assert_eq!(new_preset(&mut state, "  ", None).unwrap_err().code, "E_PROFILE_FIELD");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_code_that_cannot_be_applied_leaves_no_preset() {
+        let root = temp_root("apply");
+        let mut state = open(&root);
+        // A code for a mod nobody has, with no mod server set.
+        let text = format!("gone 1.0.0 {}\n", "a".repeat(64));
+        let frame = zstd::stream::encode_all(text.as_bytes(), 3).unwrap();
+        let mut bits = 0u32;
+        let mut held = 0u32;
+        let mut code = String::from("GTB1-");
+        for byte in frame {
+            held = (held << 8) | u32::from(byte);
+            bits += 8;
+            while bits >= 5 {
+                bits -= 5;
+                code.push(b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(held >> bits) as usize & 31] as char);
+            }
+        }
+        code.push(b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(held << (5 - bits)) as usize & 31] as char);
+        let error = apply(&mut state, &NoServer, &code, "Shared", None).unwrap_err();
+        assert_eq!(error.code, launcher::source::E_NO_SERVER, "{error}");
+        assert_eq!(presets(&state).presets.len(), 1);
+        assert_eq!(preview(&state, &NoServer, "junk").unwrap_err().code, E_SHARE_CODE);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_import_step_ends_once() {
+        let root = temp_root("import-step");
+        finish_import(&root).unwrap();
+        assert!(SetupState::load(&root).unwrap().is_none());
+        let state = SetupState { schema: SETUP_SCHEMA.to_string(), stage: Stage::SaveImport, iso: None, updating: false };
+        state.save(&root).unwrap();
+        finish_import(&root).unwrap();
+        assert_eq!(SetupState::load(&root).unwrap().unwrap().stage, Stage::Done);
+        let _ = fs::remove_dir_all(root);
+    }
+}

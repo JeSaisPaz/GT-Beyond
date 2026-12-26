@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "rootDir": ".",
+    "outDir": ".test-out",
+    "skipLibCheck": true
+  },
+  "include": ["src", "test"]
+}

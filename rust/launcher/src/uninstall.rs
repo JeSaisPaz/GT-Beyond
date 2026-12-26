@@ -1,0 +1,105 @@
+//! Taking GT Beyond's files off the computer. The player's saves stay: the PSP save folders, their
+//! backups and what mods stored. Only names GT Beyond itself creates are removed, so a data folder the
+//! player pointed at something else loses nothing of theirs.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use gtcore::{CoreError, Result};
+
+use crate::lock::lock_data_dir;
+
+pub const E_UNINSTALL_IO: &str = "E_UNINSTALL_IO";
+
+/// Folders and files of the data folder that hold nothing of the player's.
+const OURS: &[&str] = &[
+    "art", "build", "cache", "disc", "game", "learn", "logs", "mods", "webview", "grants.json", "launcher.json",
+    "learn.json", "lock", "settings.json", "setup.json",
+];
+
+/// The folder of a memory stick that holds saves.
+const SAVES: &[&str] = &["PSP", "SAVEDATA"];
+
+/// Removes GT Beyond's part of the data folder `data`, the `pointer` to a moved folder and the web
+/// view's folders `web`. Refused while the launcher or the game uses the data.
+pub fn uninstall(data: &Path, pointer: Option<&Path>, web: &[PathBuf]) -> Result<()> {
+    // A folder without the launcher's own files is not one of ours: nothing in it is touched.
+    if data.join("setup.json").is_file() || data.join("launcher.json").is_file() {
+        {
+            // The window holds the folder's lock, a running game the one of its logs.
+            let _window = lock_data_dir(data)?;
+            let _game = lock_data_dir(&data.join("logs"))?;
+        }
+        remove_ours(data).map_err(|e| CoreError::new(E_UNINSTALL_IO, format!("{}: {e}", data.display())))?;
+    }
+    let failed = |path: &Path, e: io::Error| CoreError::new(E_UNINSTALL_IO, format!("{}: {e}", path.display()));
+    if let Some(pointer) = pointer {
+        remove(pointer).map_err(|e| failed(pointer, e))?;
+        if let Some(folder) = pointer.parent() {
+            // Only when empty.
+            let _ = fs::remove_dir(folder);
+        }
+    }
+    for folder in web {
+        remove(folder).map_err(|e| failed(folder, e))?;
+    }
+    Ok(())
+}
+
+fn remove_ours(data: &Path) -> io::Result<()> {
+    for name in OURS {
+        remove(&data.join(name))?;
+    }
+    keep_only(&data.join("memstick"), SAVES)?;
+    let profiles = data.join("profiles");
+    if let Ok(entries) = fs::read_dir(&profiles) {
+        for entry in entries {
+            let profile = entry?.path();
+            if !profile.is_dir() || profile.is_symlink() {
+                continue;
+            }
+            for entry in fs::read_dir(&profile)? {
+                let path = entry?.path();
+                match path.file_name().and_then(|n| n.to_str()) {
+                    Some("memstick") => keep_only(&path, SAVES)?,
+                    Some("data") => {}
+                    _ => remove(&path)?,
+                }
+            }
+            let _ = fs::remove_dir(&profile);
+        }
+    }
+    // Each only when empty: what is left is the player's.
+    let _ = fs::remove_dir(profiles);
+    let _ = fs::remove_dir(data);
+    Ok(())
+}
+
+/// Removes everything in `dir` but the folder `keep` names in it, and `dir` if that leaves it empty.
+fn keep_only(dir: &Path, keep: &[&str]) -> io::Result<()> {
+    let Some((first, rest)) = keep.split_first() else { return Ok(()) };
+    if dir.is_symlink() || !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.file_name().is_some_and(|name| name == *first) {
+            keep_only(&path, rest)?;
+        } else {
+            remove(&path)?;
+        }
+    }
+    let _ = fs::remove_dir(dir);
+    Ok(())
+}
+
+/// Removes a file, a link (not what it points to) or a folder with its content; nothing is fine.
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}

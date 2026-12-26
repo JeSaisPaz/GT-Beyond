@@ -1,0 +1,15 @@
+{
+  "name": "gt-beyond-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "GT Beyond launcher screens (compiled by tsc alone, no bundler)",
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "happy-dom": "21.0.4",
+    "typescript": "6.0.3"
+  },
+  "scripts": {
+    "test": "tsc -p tsconfig.test.json && node --test .test-out/test/*.test.js"
+  }
+}

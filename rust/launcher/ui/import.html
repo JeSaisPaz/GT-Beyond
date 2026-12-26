@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GT Beyond</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/mods.css">
+  <script type="module" src="/screens/import.js"></script>
+</head>
+<body class="garage" data-screen="import">
+  <header class="topbar">
+    <h1 data-i18n="import.title"></h1>
+    <span class="step" data-preset></span>
+  </header>
+
+  <main class="stage">
+    <section class="panel">
+      <p class="need" data-i18n="import.explain"></p>
+      <button type="button" class="tile" data-choose><span class="tile-label" data-i18n="import.choose"></span></button>
+      <p class="status" data-status role="status"></p>
+      <button type="button" class="small" data-leave data-key="import.skip"></button>
+    </section>
+  </main>
+
+  <footer class="hints bottom" data-hints></footer>
+</body>
+</html>

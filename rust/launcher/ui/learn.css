@@ -1,0 +1,30 @@
+/* The lessons, on the Options pages' look: dotted headings, black strips, the light blue choice. */
+
+.lesson-row { display: flex; align-items: center; gap: 0.75rem; }
+.lesson-row .row-name { flex: 1; }
+.medal { font-size: 0.85rem; color: var(--muted); }
+.medal.won { color: var(--blue); }
+.row:focus .medal { color: inherit; }
+
+.mission { color: var(--text); padding: 0.2rem 0 0.8rem; white-space: pre-line; user-select: text; }
+.editor, .solution {
+  display: block;
+  width: 100%;
+  padding: 0.6rem 0.8rem;
+  font: 0.85rem / 1.45 "DejaVu Sans Mono", "Cascadia Mono", Consolas, monospace;
+  color: var(--blue);
+  background: linear-gradient(#000, #0c0d0e);
+  border: 1px solid transparent;
+  border-bottom-color: #6b6e71;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+}
+.editor { height: 15rem; resize: vertical; user-select: text; cursor: text; }
+.editor:focus { outline: none; border-color: var(--blue); }
+.solution { color: var(--text); user-select: text; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.7rem 0; }
+.verdict { white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
+.verdict.bad { color: var(--bad); }
+.verdict.good { color: var(--good); }
+.hint { color: var(--text); padding-bottom: 0.6rem; }

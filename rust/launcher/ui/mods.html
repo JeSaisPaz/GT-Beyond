@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GT Beyond</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/mods.css">
+  <script type="module" src="/screens/mods.js"></script>
+</head>
+<body class="garage" data-screen="mods">
+  <header class="topbar">
+    <h1 data-i18n="mods.title"></h1>
+    <span class="step" data-preset></span>
+  </header>
+
+  <main class="garage-floor">
+    <nav class="toolbar">
+      <button type="button" class="small" data-presets data-i18n="mods.presets"></button>
+      <button type="button" class="small" data-view data-key="mods.view.list"></button>
+      <button type="button" class="small warn" data-clashes data-key="mods.clashes" hidden></button>
+    </nav>
+    <div class="notice" data-vanilla hidden>
+      <p data-i18n="mods.vanilla"></p>
+      <button type="button" class="small" data-new data-i18n="presets.new"></button>
+    </div>
+    <p class="empty" data-empty data-i18n="mods.none" hidden></p>
+    <div class="cards" data-mods></div>
+    <p class="status" data-status role="status"></p>
+  </main>
+
+  <footer class="hints bottom" data-hints></footer>
+</body>
+</html>

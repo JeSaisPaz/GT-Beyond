@@ -1,0 +1,67 @@
+[package]
+name = "launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "GT Beyond desktop launcher and headless launch-plan CLI"
+default-run = "gt-beyond"
+
+[features]
+# The fake builder of tests/build.rs.
+test-tools = []
+
+[[bin]]
+name = "gtlauncher"
+path = "src/main.rs"
+
+[[bin]]
+name = "gt-beyond"
+path = "src/bin/gt_beyond.rs"
+
+[[bin]]
+name = "gt-fake-build"
+path = "src/bin/gt_fake_build.rs"
+required-features = ["test-tools"]
+
+[dependencies]
+fs4 = "=1.1.1"
+gtcore = { path = "../gtcore" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tauri = { version = "=2.13.1", features = [] }
+semver = "1.0.28"
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+zstd = { version = "=0.14.5", default-features = false }
+tauri-plugin-opener = "=2.7.3"
+# Pads and menu sound only: no video, so the launcher needs no X11 or Wayland headers.
+sdl3-sys = { version = "=0.7.4", default-features = false, features = [
+  "build-from-source-static",
+  "no-default-subsystems",
+  "sdl-audio",
+  "sdl-joystick",
+  "sdl-hidapi",
+  "sdl-unix-console-build",
+] }
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+flate2 = "=1.1.11"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
