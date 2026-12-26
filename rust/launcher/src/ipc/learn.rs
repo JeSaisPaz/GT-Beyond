@@ -7,6 +7,7 @@ use launcher::learn::{LessonRun, award, lesson_plan, medals, run_lesson};
 use launcher::play::E_PLAY_BUSY;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
+use super::cars::Cars;
 use super::play::{GameExe, Pads, Playing, Window};
 use super::setup::{Launcher, data_dir};
 
@@ -21,6 +22,8 @@ pub async fn test_lesson(
     tauri::async_runtime::spawn_blocking(move || {
         let playing = app.state::<Playing>();
         let _one = playing.0.try_lock().map_err(|_| CoreError::new(E_PLAY_BUSY, "the game is already running"))?;
+        let cars = app.state::<Cars>();
+        let _not_drawing = cars.pause();
         let data = data_dir()?;
         let plan = app.state::<Launcher>().with(&data, |state| {
             state.paths.game_exe.clone_from(&app.state::<GameExe>().0);

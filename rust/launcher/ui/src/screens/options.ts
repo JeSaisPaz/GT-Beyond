@@ -12,6 +12,7 @@ import {
   capturePad,
   graphicsCards,
   hdPackPage,
+  homeCar,
   moveData,
   moveTarget,
   onPadButton,
@@ -21,6 +22,7 @@ import {
   resetControls,
   setOption,
   setServer,
+  setVolumes,
   shellInfo,
   type Binding,
   type CoreError,
@@ -32,7 +34,7 @@ import {
 import { scancodeName, sourceLabel } from "../keys.js";
 import { dispatch, pushScope, sound, startNav, type NavEvent } from "../nav.js";
 
-const TABS = ["display", "controls", "folders"] as const;
+const TABS = ["display", "sound", "controls", "folders"] as const;
 type Tab = (typeof TABS)[number];
 
 /** Where the tab and the field are kept over the reload a new language takes. */
@@ -45,6 +47,8 @@ const find = <E extends Element>(selector: string): E => document.querySelector<
 /** Set before anything is shown. */
 let lang: Lang = "en";
 let options: Options;
+/** The name of the car on the home screen. */
+let car = "";
 let tab: Tab = (sessionStorage.getItem(TAB) as Tab | null) ?? "display";
 /** Asked once: the game starts every driver to answer. */
 let cards: Promise<string[]> | null = null;
@@ -195,10 +199,48 @@ function displayTab(): HTMLElement[] {
         sessionStorage.setItem(FOCUS, "options.language");
         location.reload();
       }),
+      carField(),
       serverField(),
     ),
     section("options.section.help", report),
   ];
+}
+
+/** The launcher's music or its menu sounds, heard while the list is gone through. */
+function volumeField(which: "music" | "menu"): HTMLElement {
+  const name = `options.volume.${which}`;
+  const now = { music: options.music_volume, menu: options.menu_volume };
+  const hear = (percent: number, keep: boolean) => {
+    const volumes = { ...now, [which]: percent };
+    return setVolumes(volumes.music, volumes.menu, keep);
+  };
+  const steps = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0, now[which]];
+  const choices = [...new Set(steps)].sort((a, b) => b - a).map((value) => ({ value, label: `${value}%` }));
+  const box = element("div", "field");
+  const value = button("field-box", name, "");
+  value.append(element("span", "field-value", `${now[which]}%`), element("span", "arrow"));
+  explain(value, `options.about.volume.${which}`);
+  value.addEventListener("click", async () => {
+    const chosen = await dropdown(value, choices, now[which], (percent) => void hear(percent, false));
+    await apply(() => hear(chosen ?? now[which], true));
+  });
+  box.append(element("span", "field-name", t(lang, name)), value);
+  return box;
+}
+
+/** The car on the home screen, chosen on its own page. */
+function carField(): HTMLElement {
+  const box = element("div", "field");
+  const value = button("field-box", "options.car", "");
+  value.append(element("span", "field-value", car));
+  explain(value, "options.about.car");
+  value.addEventListener("click", () => {
+    sessionStorage.setItem(FOCUS, "options.car");
+    sessionStorage.setItem("cars.from", "/options.html");
+    location.replace("/cars.html");
+  });
+  box.append(element("span", "field-name", t(lang, "options.car")), value);
+  return box;
 }
 
 /** The graphics card that draws: the fastest, or one of those the game finds. */
@@ -485,7 +527,9 @@ function foldersTab(): HTMLElement[] {
   ];
 }
 
-const CONTENT: Record<Tab, () => HTMLElement[]> = { display: displayTab, controls: controlsTab, folders: foldersTab };
+const soundTab = (): HTMLElement[] => [section("options.section.sound", volumeField("music"), volumeField("menu"))];
+
+const CONTENT: Record<Tab, () => HTMLElement[]> = { display: displayTab, sound: soundTab, controls: controlsTab, folders: foldersTab };
 
 function focusOn(id: string | undefined): void {
   const panel = find<HTMLElement>("[data-panel]");
@@ -581,6 +625,7 @@ async function start(): Promise<void> {
   } catch (error) {
     return say(problem(lang, error), true);
   }
+  car = await homeCar().then((shown) => shown.name, () => "");
   await document.fonts.ready;
   draw(sessionStorage.getItem(FOCUS) ?? "");
   sessionStorage.removeItem(FOCUS);

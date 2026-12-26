@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GT Beyond</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/options.css">
+  <link rel="stylesheet" href="/cars.css">
+  <script type="module" src="/screens/cars.js"></script>
+</head>
+<body class="cars" data-screen="cars">
+  <header class="topbar">
+    <h1 data-i18n="cars.title"></h1>
+    <span class="step" data-count></span>
+  </header>
+  <main class="cars-floor">
+    <nav class="cars-bar">
+      <button type="button" class="field-box" data-maker data-key="cars.maker"><span class="field-value"></span><span class="arrow"></span></button>
+      <button type="button" class="field-box" data-search data-key="cars.search"><span class="field-value"></span></button>
+      <button type="button" class="small" data-default data-i18n="cars.default"></button>
+    </nav>
+    <p class="cars-note" data-note role="status" hidden></p>
+    <div class="cars-list" data-list></div>
+  </main>
+  <footer class="hints bottom" data-hints></footer>
+</body>
+</html>

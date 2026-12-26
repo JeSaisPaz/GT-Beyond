@@ -7,8 +7,8 @@ export interface Choice<T> {
   label: string;
 }
 
-/** The chosen value; null when left with circle or a click outside. */
-export function dropdown<T>(field: HTMLElement, choices: Choice<T>[], current: T): Promise<T | null> {
+/** The chosen value; null when left with circle or a click outside. `preview` gets each value selected on the way. */
+export function dropdown<T>(field: HTMLElement, choices: Choice<T>[], current: T, preview?: (value: T) => void): Promise<T | null> {
   const { promise, resolve } = Promise.withResolvers<T | null>();
   const list = document.createElement("dialog");
   list.className = "dropdown";
@@ -19,6 +19,7 @@ export function dropdown<T>(field: HTMLElement, choices: Choice<T>[], current: T
     row.textContent = label;
     row.dataset.key = field.dataset.key ?? "";
     if (value === current) row.dataset.current = "true";
+    if (preview) row.addEventListener("focus", () => preview(value));
     row.addEventListener("click", () => {
       picked = value;
       list.close();
@@ -42,9 +43,9 @@ export function dropdown<T>(field: HTMLElement, choices: Choice<T>[], current: T
   const box = field.getBoundingClientRect();
   list.style.minWidth = `${box.width}px`;
   list.style.left = `${box.left}px`;
-  // Under the field, or above it near the bottom of the window.
+  // Under the field, or above it near the bottom of the window; a list too long for both from the top.
   const below = box.bottom + list.offsetHeight <= window.innerHeight;
-  list.style.top = `${below ? box.bottom : box.top - list.offsetHeight}px`;
+  list.style.top = `${below ? box.bottom : Math.max(0, box.top - list.offsetHeight)}px`;
   (rows.find((r) => r.dataset.current) ?? rows[0])?.focus();
   return promise;
 }

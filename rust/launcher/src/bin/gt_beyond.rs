@@ -10,7 +10,7 @@ use gtcore::job::Job;
 use ipc::play::GameExe;
 use launcher::build::{builder_version, bundled_builder};
 use launcher::setup::{SetupState, Stage};
-use tauri::{Manager, WebviewUrl, WindowEvent};
+use tauri::{Manager, RunEvent, WebviewUrl, WindowEvent};
 
 fn main() {
     let mut game = GameExe(None);
@@ -45,23 +45,29 @@ fn main() {
             eprintln!("gt-beyond: the old build stays: {error}");
         }
     }
+    // The disc's art of an older release, where this one converts it differently.
+    if let Some(data) = data.as_deref().filter(|data| data.join("art/art.json").is_file()) {
+        if let Err(error) = update_art(data) {
+            eprintln!("gt-beyond: the old art stays: {error}");
+        }
+    }
     // Set-up players start on the home screen, with the data folder locked. The others, and a
     // second window, which the first screen tells why, start there.
-    if let Some(data) = data.as_deref().filter(|data| set_up(data, &game) && launcher.open(data).is_ok()) {
-        // A game built without the picture gets one now.
-        ipc::setup::draw_portrait(data.to_path_buf());
+    if data.as_deref().is_some_and(|data| set_up(data, &game) && launcher.open(data).is_ok()) {
         if let Some(window) = context.config_mut().app.windows.first_mut() {
             window.url = WebviewUrl::App("home.html".into());
         }
     }
-    let run = tauri::Builder::default()
+    let built = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(ipc::setup::Jobs::default())
         .manage(launcher)
         .manage(game)
         .manage(ipc::play::Playing::default())
         .manage(ipc::workshop::Account::default())
+        .manage(ipc::cars::Cars::default())
         .register_asynchronous_uri_scheme_protocol("modicon", ipc::mods::serve_icon)
+        .register_asynchronous_uri_scheme_protocol("car", ipc::cars::serve_car)
         .setup(move |app| {
             if let Some(folder) = own_folder {
                 let window = app.config().app.windows[0].clone();
@@ -114,12 +120,16 @@ fn main() {
             ipc::options::graphics_cards,
             ipc::options::set_option,
             ipc::options::set_server,
+            ipc::options::set_volumes,
             ipc::options::bind_control,
             ipc::options::reset_controls,
             ipc::options::capture_pad,
             ipc::options::open_folder,
             ipc::options::move_target,
             ipc::options::move_data,
+            ipc::cars::cars,
+            ipc::cars::home_car,
+            ipc::cars::choose_car,
             ipc::play::play,
             ipc::play::open_log,
             ipc::learn::test_lesson,
@@ -137,10 +147,18 @@ fn main() {
             ipc::workshop::workshop_publish,
             ipc::workshop::workshop_mine
         ])
-        .run(context);
-    if let Err(error) = run {
-        eprintln!("gt-beyond: {error}");
-        std::process::exit(1);
+        .build(context);
+    match built {
+        Ok(app) => app.run(|app, event| {
+            if let RunEvent::Exit = event {
+                // For good: the process ends next.
+                std::mem::forget(app.state::<ipc::cars::Cars>().pause());
+            }
+        }),
+        Err(error) => {
+            eprintln!("gt-beyond: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -174,6 +192,12 @@ fn rebuild_after_update(data: &Path) -> gtcore::Result<()> {
     let _game = launcher::lock::lock_data_dir(&data.join("logs"))?;
     let version = builder_version(&bundled_builder()?, &Job::default())?;
     launcher::setup::rebuild_after_update(data, &version)
+}
+
+fn update_art(data: &Path) -> gtcore::Result<()> {
+    let _window = launcher::lock::lock_data_dir(data)?;
+    launcher::portrait::sweep(data);
+    gtcore::art::update_art(&data.join("disc"), &data.join("art")).map(|_| ())
 }
 
 /// On a screen of 1280x800 or smaller the window takes all of it.

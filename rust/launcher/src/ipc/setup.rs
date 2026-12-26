@@ -11,14 +11,16 @@ use gtcore::CoreError;
 use gtcore::art::Lang;
 use gtcore::disc::{DiscCheck, REQUIRED_FILES};
 use gtcore::job::Job;
+use launcher::audio;
 use launcher::build::{BuildMessage, BuilderCommand, Slide, art_file, bundled_builder, ensure_build, eta};
 use launcher::paths;
 use launcher::setup::{self, DiskSpace, SetupState};
 use launcher::state::{LauncherPaths, LauncherState};
 use serde::Serialize;
 use tauri::ipc::Response;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
+use super::cars::Cars;
 use super::play::GameExe;
 
 const E_LIST: &str = "E_LIST";
@@ -56,7 +58,9 @@ impl Launcher {
         if state.is_none() {
             let mut paths = LauncherPaths::new(data);
             paths.standard_memstick = data.join("memstick");
-            *state = Some(LauncherState::open(paths, None)?);
+            let opened = LauncherState::open(paths, None)?;
+            audio::set_volumes(opened.music_volume, opened.menu_volume);
+            *state = Some(opened);
         }
         work(state.as_mut().expect("opened above"))
     }
@@ -237,7 +241,9 @@ async fn step(
     let writing = jobs.writing.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _turn = writing.lock().unwrap_or_else(PoisonError::into_inner);
-        work(&data, &job(app, cancel))
+        let cars = app.state::<Cars>();
+        let _not_drawing = cars.pause();
+        work(&data, &job(app.clone(), cancel))
     })
     .await
     .map_err(|e| CoreError::new(E_JOB, e.to_string()))?
@@ -308,17 +314,9 @@ pub async fn start_build(
             }
             let _ = window.emit("build-progress", now.clone());
         })?;
-        setup::finish_build(data)?;
-        draw_portrait(data.to_path_buf());
-        Ok(())
+        setup::finish_build(data)
     })
     .await
-}
-
-/// The game draws the car for Play's tray, in the background; the home screen shows it the next
-/// time it is opened.
-pub fn draw_portrait(data: PathBuf) {
-    std::thread::spawn(move || launcher::portrait::draw_car_portrait(&data));
 }
 
 /// `E_BUILD_MISSING` while this release ships no builder.

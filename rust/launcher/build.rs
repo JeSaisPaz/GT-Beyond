@@ -14,6 +14,8 @@ fn main() {
         "learn.html",
         "learn.css",
         "home.css",
+        "cars.html",
+        "cars.css",
         "options.html",
         "options.css",
         "mods.html",

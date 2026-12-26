@@ -25,7 +25,7 @@ Polyphony Digital. Gran Turismo and all car, maker and sponsor names and logos b
 - **Mods:** the Workshop installs mods other players made. A preset keeps a set of mods with its own
   save, and a share code gives it to a friend.
 - **Learn GTTS:** short lessons in the scripting language mods are written in, tested in your game.
-- The launcher speaks English, Spanish, French and Chinese.
+- The launcher speaks English, Spanish, French and Chinese. Any car of the game can stand on its home screen.
 
 ## Known problems
 

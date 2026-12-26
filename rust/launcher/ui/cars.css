@@ -1,0 +1,16 @@
+/* Every car of the game on the desk of its garage: a picture and the name under it. */
+
+.cars-floor { display: flex; flex-direction: column; gap: 0.8rem; min-height: 0; padding: 0.9rem 2rem 0; }
+.cars-bar { display: flex; gap: 0.6rem; align-items: stretch; }
+.cars-bar .field-box { flex: 1; min-width: 0; }
+.cars-bar .field-value { text-align: left; }
+.cars-bar .small { flex: none; }
+.cars-note { color: var(--text); }
+
+.cars-list { flex: 1; min-height: 0; overflow: hidden auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.5rem; align-content: start; padding: 2px 2px 1rem; }
+.car { height: 10rem; display: grid; grid-template-rows: minmax(0, 1fr) minmax(3.3rem, auto); justify-items: center; padding: 0.2rem 0.4rem 0.4rem; text-align: center; background: linear-gradient(#26282a, #0a0a0b 40%, #000); border: 1px solid #000; border-top-color: #5d6063; }
+/* The disc's pictures have air over and under the car. */
+.car img { width: 100%; height: 100%; object-fit: cover; }
+.car span { align-self: center; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; font-size: 0.8rem; line-height: 1.1rem; }
+.car[aria-current="true"] { border-color: #ffa632; }
+.car:focus { color: #0a0f12; background: var(--choice); }

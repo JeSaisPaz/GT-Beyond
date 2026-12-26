@@ -36,8 +36,8 @@ element.getBoundingClientRect = function (this: HTMLElement) {
 const calls: [string, Record<string, unknown> | undefined][] = [];
 let answers: Record<string, (args: Record<string, unknown>) => unknown> = {};
 const went: string[] = [];
-/** The screen's ear for the controller. */
-let controller: (event: { payload: string }) => void;
+/** The screen's ears, by event. */
+const heard: Record<string, (event: { payload: string }) => void> = {};
 const globals: Record<string, unknown> = {
   window,
   document,
@@ -63,7 +63,7 @@ Object.assign(window, {
     },
     event: {
       listen: async (name: string, handler: (event: { payload: string }) => void) => {
-        if (name === "nav") controller = handler;
+        heard[name] = handler;
         return () => {};
       },
     },
@@ -113,7 +113,8 @@ async function goTo(match: (button: HTMLElement) => boolean): Promise<void> {
   assert.ok(match(focused()), "the pad cannot reach it");
 }
 
-async function open(page: string): Promise<void> {
+/** `again`: something new for a screen that was open before, which starts only when it is loaded. */
+async function open(page: string, again = ""): Promise<void> {
   const html = read(`${page}.html`);
   document.body.innerHTML = html.slice(html.indexOf(">", html.indexOf("<body")) + 1, html.indexOf("</body>"));
   delete document.body.dataset.ready;
@@ -121,7 +122,7 @@ async function open(page: string): Promise<void> {
   calls.length = 0;
   answers = { shell_info: () => ({ version: "0.1.0", lang: "en", art: [] }), ...answers };
   // Not a static import: a screen starts when loaded, so it must wait for its page and its Rust.
-  await import(`../src/screens/${page}.js`);
+  await import(`../src/screens/${page}.js${again}`);
   await settle();
   assert.equal(document.body.dataset.ready, "true");
   // Whatever answers a click is a button, which the pad reaches, or a button hint, which is one.
@@ -324,7 +325,7 @@ test("the presets screen is worked with the pad alone, and lists what a code lac
   await press("accept");
   assert.deepEqual(shown(document.querySelector("dialog.ask")!).map((b) => b.textContent), ["Copy", "Close"]);
   await press("back");
-  controller({ payload: "accept" });
+  heard.nav!({ payload: "accept" });
   await settle();
   const code = document.querySelector("dialog.ask")!;
   assert.ok(code.textContent!.includes("GTB1-XY"));
@@ -362,10 +363,23 @@ test("play tells what the update did, asks about a held one and sends a clash to
   const update = { updated: ["grip"], kept_old: [["hud", {}]], held: [held], ask: held, failed: [], offline: false };
   answers = {
     shell_info: () => ({ version: "1", lang: "en", art: [] }),
-    show_cars: () => [],
+    home_car: () => ({ code: "a_1", name: "Honda A '01", maker: "Honda", drawn: false }),
     play: () => ({ result: "crashed", status: "exit status: 3", message: "the game's font files are missing", log: "/d/logs/play.log", mods: [], update }),
   };
   await open("home");
+  // The disc's small picture stands on the tray until the game has drawn the car.
+  const onTray = () => document.querySelector<HTMLImageElement>(".gtile-play .icon")!;
+  assert.equal(onTray().getAttribute("src"), "car://localhost/a_1");
+  heard["car-drawn"]!({ payload: "b_2" });
+  await settle();
+  assert.equal(onTray().getAttribute("src"), "car://localhost/a_1", "another car's drawing");
+  heard["car-drawn"]!({ payload: "a_1" });
+  await settle();
+  assert.equal(onTray().getAttribute("src"), "car://localhost/a_1.big");
+  await goTo((b) => b.matches(".car-choice"));
+  assert.ok(focused().textContent!.includes("Honda A '01"));
+  await press("accept");
+  assert.equal(went.at(-1), "/cars.html");
   await goTo((b) => b.dataset.key === "home.play");
   await press("accept");
   const crash = document.querySelector("dialog.ask")!;
@@ -517,4 +531,104 @@ test("the workshop is worked with the pad alone and the server's words stay text
   await press("accept");
   assert.deepEqual(called("workshop_install_file"), [{ path: "/d/f.gtmod" }]);
   assert.deepEqual(called("set_enabled").at(-1), { id: "f", enabled: true });
+});
+
+test("a car is found by maker and by words, and chosen with the pad alone", async () => {
+  const car = (code: string, name: string, maker: string) => ({ code, name, maker });
+  answers = {
+    cars: () => [
+      car("a_1", "Honda NSX '91", "Honda"),
+      car("b_2", "Nissan SKYLINE GT-R Nür (R34) '02", "Nissan"),
+      car("c_3", "Nissan SKYLINE GT-R (R32) '89", "Nissan"),
+    ],
+    home_car: () => ({ ...car("c_3", "", "Nissan"), drawn: true }),
+  };
+  await open("cars");
+  const names = () => [...document.querySelectorAll<HTMLElement>("[data-list] .car")].map((c) => c.dataset.id);
+  assert.deepEqual(names(), ["a_1", "b_2", "c_3"]);
+  assert.equal(focused().dataset.id, "c_3", "the car on the home screen is selected");
+  await reachesAll(document.body);
+
+  // L1 and R1 go through the makers, round and round.
+  await press("page_right", "page_right");
+  assert.deepEqual(names(), ["b_2", "c_3"]);
+  await press("page_right");
+  assert.equal(names().length, 3);
+  await press("menu");
+  await goTo((b) => b.textContent === "Honda");
+  await press("accept");
+  assert.deepEqual(names(), ["a_1"]);
+
+  const type = async (text: string) => {
+    await press("action");
+    for (let i = 0; i < 40; i++) await press("action");
+    for (const key of text) {
+      focused().dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }) as unknown as Event);
+    }
+    await press("start");
+  };
+  // Accents and signs do not matter, and a search leaves the maker.
+  await type("gtr NUR");
+  assert.deepEqual(names(), ["b_2"]);
+  await type("zeppelin");
+  assert.deepEqual(names(), []);
+  assert.equal(document.querySelector("[data-note]")!.textContent, "No car found.");
+  await type("skyline");
+  await goTo((b) => b.dataset.id === "b_2");
+  await press("accept");
+  assert.deepEqual(called("choose_car"), [{ code: "b_2" }]);
+  assert.equal(went.at(-1), "/home.html");
+  await goTo((b) => b.matches("[data-default]"));
+  await press("accept");
+  assert.deepEqual(called("choose_car").at(-1), { code: "" });
+});
+
+test("back from the cars the car button is selected, and the game's end asks for the drawing again", async () => {
+  answers = { home_car: () => ({ code: "a_1", name: "Honda A '01", maker: "Honda", drawn: false }), play: () => ({ result: "closed", update: null }) };
+  await open("home", "?first");
+  await goTo((b) => b.matches(".car-choice"));
+  await press("accept");
+  await open("home", "?back");
+  assert.ok(focused().matches(".car-choice"), focused().outerHTML);
+  await goTo((b) => b.dataset.key === "home.play");
+  await press("accept");
+  assert.equal(called("home_car").length, 2);
+  heard["car-drawn"]!({ payload: "a_1" });
+  await settle();
+  await press("accept");
+  assert.equal(called("home_car").length, 2, "it is there");
+});
+
+test("a volume is heard on the way through its list and kept when it is chosen", async () => {
+  Object.assign(globalThis, { CSS: { escape: (text: string) => text } });
+  // On the page's own body, which this harness does not take over.
+  document.body.dataset.screenRoot = "";
+  const sound = { music_volume: 100, menu_volume: 55 };
+  answers = {
+    options_info: () => ({ enhanced: true, hd_textures: "", language: "en", server: "", controls: [], ...sound }),
+    home_car: () => ({ code: "a_1", name: "Honda NSX '91", maker: "Honda", drawn: true }),
+    set_volumes: ({ music, menu, keep }) => {
+      if (keep) Object.assign(sound, { music_volume: music, menu_volume: menu });
+    },
+  };
+  await open("options");
+  const value = (key: string) => document.querySelector(`[data-key="${key}"] .field-value`)!.textContent;
+  await press("page_right");
+  assert.equal(value("options.volume.menu"), "55%");
+  await goTo((b) => b.dataset.key === "options.volume.music");
+  await press("accept", "down", "down");
+  assert.deepEqual(called("set_volumes").at(-1), { music: 80, menu: 55, keep: false });
+  // Left with circle, it sounds as before.
+  await press("back");
+  assert.deepEqual(called("set_volumes").at(-1), { music: 100, menu: 55, keep: true });
+  await press("accept", ...Array<NavEvent>(11).fill("down"), "accept");
+  assert.deepEqual(called("set_volumes").at(-1), { music: 0, menu: 55, keep: true });
+  assert.equal(value("options.volume.music"), "0%");
+  assert.equal(focused().dataset.key, "options.volume.music");
+
+  await press("page_left");
+  assert.equal(value("options.car"), "Honda NSX '91");
+  await goTo((b) => b.dataset.key === "options.car");
+  await press("accept");
+  assert.equal(went.at(-1), "/cars.html");
 });

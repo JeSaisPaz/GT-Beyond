@@ -1,6 +1,7 @@
 //! What the window may ask of Rust. Compiled into `gt-beyond` only: the library and `gtlauncher`
 //! stay free of the window toolkit.
 
+pub mod cars;
 pub mod learn;
 pub mod mods;
 pub mod options;

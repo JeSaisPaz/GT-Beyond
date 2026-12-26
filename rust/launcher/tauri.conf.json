@@ -1,6 +1,6 @@
 {
   "productName": "GT Beyond",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "io.github.jesaispaz.gtbeyond",
   "build": {
     "frontendDist": "ui/dist"
@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' blob: modicon: http://modicon.localhost"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' blob: modicon: http://modicon.localhost car: http://car.localhost"
     }
   },
   "bundle": {

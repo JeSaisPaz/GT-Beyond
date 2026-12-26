@@ -175,7 +175,7 @@ function arrow(): void {
     const box = at.getBoundingClientRect();
     // Where rows and cards have no text.
     sprite.style.left = `${box.left + box.width * (box.width > 200 && !at.matches(".gtile") ? 0.6 : 0.76)}px`;
-    sprite.style.top = `${box.top + box.height * 0.84}px`;
+    sprite.style.top = `${box.top + box.height * (at.matches(".car") ? 0.5 : 0.84)}px`;
   };
   document.addEventListener("focusin", place);
   document.addEventListener("focusout", () => queueMicrotask(place));

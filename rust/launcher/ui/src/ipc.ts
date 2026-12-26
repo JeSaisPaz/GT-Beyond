@@ -106,6 +106,31 @@ export const checkBuilder = (): Promise<void> => window.__TAURI__.core.invoke("c
 
 export const showCars = (): Promise<Slide[]> => window.__TAURI__.core.invoke("show_cars");
 
+/** A car of the game, named as in the player's language. */
+export interface Car {
+  code: string;
+  name: string;
+  /** As the game's garage names it. */
+  maker: string;
+}
+
+/** Every car of the game, by maker and name. */
+export const cars = (): Promise<Car[]> => window.__TAURI__.core.invoke("cars");
+
+/** The disc's small picture of a car, or the game's own drawing of it. */
+export const carPictureUrl = (code: string, big = false): string =>
+  window.__TAURI__.core.convertFileSrc(big ? `${code}.big` : code, "car");
+
+/** The car on the home screen; `drawn` when the game's drawing of it is there, else `onCarDrawn` tells. */
+export const homeCar = (): Promise<Car & { drawn: boolean }> => window.__TAURI__.core.invoke("home_car");
+
+/** "" for the default car. */
+export const chooseCar = (code: string): Promise<void> => window.__TAURI__.core.invoke("choose_car", { code });
+
+/** The game has drawn the car `code`. */
+export const onCarDrawn = (handler: (code: string) => void): Promise<() => void> =>
+  window.__TAURI__.event.listen<string>("car-drawn", (event) => handler(event.payload));
+
 export const artPicture = (key: string): Promise<ArrayBuffer> => window.__TAURI__.core.invoke("art_picture", { key });
 
 export const onBuild = (handler: (progress: BuildProgress) => void): Promise<() => void> =>
@@ -203,6 +228,9 @@ export interface Options {
   saves: string;
   /** The mod server, "" for none. */
   server: string;
+  /** The launcher's own sound, in per cent. */
+  music_volume: number;
+  menu_volume: number;
   movable: boolean;
 }
 
@@ -230,6 +258,10 @@ export const optionsInfo = (): Promise<Options> => window.__TAURI__.core.invoke(
 export const graphicsCards = (): Promise<string[]> => window.__TAURI__.core.invoke("graphics_cards");
 
 export const setOption = (change: Change): Promise<void> => window.__TAURI__.core.invoke("set_option", { change });
+
+/** The launcher's own sound, in per cent, heard at once; `keep` stores it. */
+export const setVolumes = (music: number, menu: number, keep: boolean): Promise<void> =>
+  window.__TAURI__.core.invoke("set_volumes", { music, menu, keep });
 
 export const bindControl = (button: string, source: string): Promise<Bound> =>
   window.__TAURI__.core.invoke("bind_control", { button, source });

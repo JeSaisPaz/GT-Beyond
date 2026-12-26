@@ -11,6 +11,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_opener::OpenerExt;
 
+use super::cars::Cars;
 use super::setup::{Launcher, data_dir};
 use super::shell::Shell;
 
@@ -77,6 +78,8 @@ pub async fn play(app: AppHandle, window: WebviewWindow, without_mods: bool) -> 
                 return Err(CoreError::new(E_PLAY_BUSY, "the game is already running"));
             }
         };
+        let cars = app.state::<Cars>();
+        let _not_drawing = cars.pause();
         let data = data_dir()?;
         // The launcher is not locked while the game runs: other commands still answer.
         let launcher = app.state::<Launcher>();

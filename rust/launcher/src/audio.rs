@@ -15,7 +15,11 @@ use sdl3_sys::audio::{
 use sdl3_sys::error::SDL_GetError;
 use sdl3_sys::stdinc::SDL_free;
 
+/// Both at 100 %, in the game's own proportion: measured in its output, it plays the music's file at 0.240
+/// and the menu sounds, as `gtcore::art::sgd` gives them, at 0.708. Those are stereo; one channel means a file
+/// of 0.1.0 that could not be converted again, which is at full level already.
 const MUSIC_GAIN: f32 = 0.6;
+const CLICK_GAIN: f32 = 1.77;
 /// Music queued ahead, and the most put at once.
 const AHEAD: usize = 1 << 17;
 /// Requests not yet taken are dropped past this: without a sound thread they would pile up.
@@ -25,6 +29,7 @@ enum Request {
     Clicks(HashMap<String, PathBuf>),
     Click(String),
     Music(PathBuf, Option<(u32, u32)>),
+    Volume { music: u8, clicks: u8 },
 }
 
 static REQUESTS: Mutex<VecDeque<Request>> = Mutex::new(VecDeque::new());
@@ -54,6 +59,11 @@ pub fn play_click(name: &str) {
 /// without it the whole file. The music already playing is left alone.
 pub fn play_music(path: &Path, repeat: Option<(u32, u32)>) {
     request(Request::Music(path.to_path_buf(), repeat));
+}
+
+/// How loud the music and the menu sounds are from now on, in per cent; 0 is silent.
+pub fn set_volumes(music: u8, clicks: u8) {
+    request(Request::Volume { music, clicks });
 }
 
 pub(crate) fn sdl_error() -> String {
@@ -120,6 +130,11 @@ impl Stream {
         unsafe { SDL_PutAudioStreamData(self.0, bytes.as_ptr().cast::<c_void>(), len) }
     }
 
+    fn set_gain(&self, gain: f32) {
+        // SAFETY: a live stream.
+        unsafe { SDL_SetAudioStreamGain(self.0, gain) };
+    }
+
     fn queued(&self) -> usize {
         // SAFETY: a live stream; -1 on error counts as full.
         usize::try_from(unsafe { SDL_GetAudioStreamQueued(self.0) }).unwrap_or(usize::MAX)
@@ -149,6 +164,13 @@ pub(crate) struct Mixer {
     files: HashMap<String, PathBuf>,
     clicks: HashMap<String, (Stream, Wav)>,
     music: Option<Music>,
+    music_gain: f32,
+    /// 1 at 100 %.
+    click_volume: f32,
+}
+
+fn click_gain(volume: f32, wav: &Wav) -> f32 {
+    if wav.spec.channels == 1 { volume } else { CLICK_GAIN * volume }
 }
 
 impl Mixer {
@@ -158,7 +180,14 @@ impl Mixer {
         if device.0 == 0 {
             return Err(sdl_error());
         }
-        Ok(Mixer { device, files: HashMap::new(), clicks: HashMap::new(), music: None })
+        Ok(Mixer {
+            device,
+            files: HashMap::new(),
+            clicks: HashMap::new(),
+            music: None,
+            music_gain: MUSIC_GAIN,
+            click_volume: 1.0,
+        })
     }
 
     pub(crate) fn set_paused(&mut self, paused: bool) {
@@ -180,6 +209,13 @@ impl Mixer {
                 }
                 Request::Click(name) => self.click(name),
                 Request::Music(path, repeat) => self.start_music(path, repeat),
+                Request::Volume { music, clicks } => {
+                    self.music_gain = MUSIC_GAIN * f32::from(music) / 100.0;
+                    self.click_volume = f32::from(clicks) / 100.0;
+                    self.music.iter().for_each(|m| m.stream.set_gain(self.music_gain));
+                    self.clicks.values().for_each(|(stream, wav)| stream.set_gain(click_gain(self.click_volume, wav)));
+                    Ok(())
+                }
             };
             if let Err(error) = done {
                 eprintln!("audio: {error}");
@@ -202,7 +238,9 @@ impl Mixer {
         if !self.clicks.contains_key(&name) {
             let Some(path) = self.files.get(&name) else { return Ok(()) };
             let wav = Wav::load(path)?;
-            self.clicks.insert(name.clone(), (Stream::new(self.device, &wav.spec)?, wav));
+            let stream = Stream::new(self.device, &wav.spec)?;
+            stream.set_gain(click_gain(self.click_volume, &wav));
+            self.clicks.insert(name.clone(), (stream, wav));
         }
         let (stream, wav) = &self.clicks[&name];
         // A click starts over rather than queueing behind itself.
@@ -229,8 +267,7 @@ impl Mixer {
             return Err(format!("{}: no sound in it", path.display()));
         }
         let stream = Stream::new(self.device, &wav.spec)?;
-        // SAFETY: a live stream.
-        unsafe { SDL_SetAudioStreamGain(stream.0, MUSIC_GAIN) };
+        stream.set_gain(self.music_gain);
         self.music = Some(Music { path, stream, wav, at: 0, start, end });
         Ok(())
     }

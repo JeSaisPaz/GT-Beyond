@@ -9,6 +9,7 @@ use gtcore::art::Lang;
 use gtcore::controls::{BUTTONS, Bindings, is_fixed, read_controls, write_controls};
 use gtcore::job::Job;
 use gtcore::settings::{RendererMode, ScreenMode, Settings};
+use launcher::audio;
 use launcher::cards;
 use launcher::data_move;
 use launcher::lock::{E_SETUP_BUSY, lock_data_dir};
@@ -16,9 +17,10 @@ use launcher::paths;
 use launcher::setup::DiskSpace;
 use launcher::state::LauncherState;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+use super::cars::Cars;
 use super::setup::{Jobs, Launcher, data_dir, emit_progress};
 use super::shell::Shell;
 
@@ -73,6 +75,9 @@ pub struct Options {
     saves: String,
     /// The mod server, "" for none.
     server: String,
+    /// The launcher's own sound, in per cent.
+    music_volume: u8,
+    menu_volume: u8,
     /// The data folder is not forced by `GT_BEYOND_HOME`.
     movable: bool,
 }
@@ -181,6 +186,8 @@ pub fn options_info(launcher: State<'_, Launcher>) -> Result<Options, CoreError>
             disc: show(&folder(state, &data, Folder::Disc)?),
             saves: show(&folder(state, &data, Folder::Saves)?),
             server: state.server.clone(),
+            music_volume: state.music_volume,
+            menu_volume: state.menu_volume,
             movable: paths::forced_data_dir().is_none(),
         })
     })
@@ -231,6 +238,13 @@ pub fn set_option(launcher: State<'_, Launcher>, change: Change) -> Result<(), C
 #[tauri::command]
 pub fn set_server(launcher: State<'_, Launcher>, url: String) -> Result<(), CoreError> {
     launcher.with(&data_dir()?, |state| state.set_server(&url))
+}
+
+/// The launcher's own sound, in per cent, heard at once; `keep` stores it.
+#[tauri::command]
+pub fn set_volumes(launcher: State<'_, Launcher>, music: u8, menu: u8, keep: bool) -> Result<(), CoreError> {
+    audio::set_volumes(music, menu);
+    if keep { launcher.with(&data_dir()?, |state| state.set_volumes(music, menu)) } else { Ok(()) }
 }
 
 #[tauri::command]
@@ -294,6 +308,9 @@ pub async fn move_data(
     })?;
     // Nothing in the folder may stay open: Windows would not let it be renamed.
     launcher.close();
+    let cars = app.state::<Cars>();
+    let _not_drawing = cars.pause();
+    cars.close();
     drop(running);
     let job = Job::with_cancel(jobs.start(), emit_progress(app.clone()));
     let from = data.clone();

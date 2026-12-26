@@ -41,6 +41,13 @@ body.home::before { content: ""; position: fixed; z-index: 1; inset: 0 0 auto; h
 /* The game's own drawing fills its picture to the edges; the disc's has air around the car. */
 .gtile-play .portrait { bottom: calc(var(--u) * 21); width: calc(var(--u) * 170); height: calc(var(--u) * 115); }
 
+/* The car's name over Play, and the way to another car. */
+.car-choice { position: absolute; left: calc(var(--u) * 21.5); top: calc(var(--u) * 32); max-width: calc(var(--u) * 436); height: calc(var(--u) * 12); display: flex; align-items: center; gap: calc(var(--u) * 5); padding: 0 calc(var(--u) * 6) 0 0; font-size: calc(var(--u) * 7); color: var(--ink); background: rgb(0 0 0 / 0.55); border: 1px solid #55585b; border-radius: calc(var(--u) * 2); }
+.car-choice span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.car-change { flex: none; display: grid; place-items: center; height: 100%; padding: 0 calc(var(--u) * 6); border-radius: calc(var(--u) * 2) 0 0 calc(var(--u) * 2); background: var(--button); box-shadow: var(--shine); }
+.car-choice:focus { border-color: var(--blue); }
+.car-choice:focus .car-change { color: #0a0f12; background: var(--choice); }
+
 .gtile .balloon { visibility: hidden; z-index: 1; bottom: calc(100% - var(--u) * 8); font-size: calc(var(--u) * 10.5); }
 .gtile-play .balloon { bottom: calc(100% - var(--u) * 24); }
 .gtile:focus .balloon { visibility: visible; }

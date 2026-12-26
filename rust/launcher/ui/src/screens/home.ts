@@ -1,5 +1,5 @@
 // The home screen, laid out as the PSP's: a large Play tile and four smaller ones, the ticker
-// below. The car on Play's tray, the background and the sounds come from the player's disc; the
+// below. The car on Play's tray, which the player chooses, the background and the sounds come from the player's disc; the
 // other pictures are ours.
 
 import { hints } from "../components/hints.js";
@@ -9,7 +9,19 @@ import { updateNews } from "../components/news.js";
 import { Ticker } from "../components/ticker.js";
 import { tile, type TileSpec } from "../components/tile.js";
 import { loadStrings, localize, t, type Lang } from "../i18n.js";
-import { artPicture, homeMusic, onPad, openLog, play, shellInfo, showCars, type CoreError, type UpdateReport } from "../ipc.js";
+import {
+  artPicture,
+  carPictureUrl,
+  homeCar,
+  homeMusic,
+  onCarDrawn,
+  onPad,
+  openLog,
+  play,
+  shellInfo,
+  type CoreError,
+  type UpdateReport,
+} from "../ipc.js";
 import { pushScope, startNav } from "../nav.js";
 
 const TILES: TileSpec[] = [
@@ -22,8 +34,9 @@ const TILES: TileSpec[] = [
 
 /** Set before anything is shown. */
 let lang: Lang = "en";
-/** Where the tile to select on return is remembered. */
+/** Where the tile to select on return is remembered; CAR for the car button. */
 const RETURN = "home.tile";
+const CAR = "car";
 
 const find = <E extends Element>(selector: string): E => document.querySelector<E>(selector)!;
 
@@ -36,10 +49,6 @@ function clock(): void {
   setInterval(tick, 5000);
 }
 
-/** The car on Play's tray: drawn by the game itself, else the disc's small picture of it. */
-const PORTRAIT = "car.portrait";
-const CAR = "car.r34_gtr_v_99";
-
 /** Shows a picture of the disc; false, and the place stays empty, without it. */
 async function picture(image: HTMLImageElement, key: string): Promise<boolean> {
   const bytes = await artPicture(key).catch(() => null);
@@ -50,17 +59,37 @@ async function picture(image: HTMLImageElement, key: string): Promise<boolean> {
   return true;
 }
 
-async function playCar(): Promise<void> {
-  const image = find<HTMLImageElement>(".gtile-play .icon");
-  image.classList.add("portrait");
-  if (await picture(image, PORTRAIT)) return;
-  image.classList.remove("portrait");
-  const cars = await showCars().catch(() => []);
-  const car = cars.find((slide) => slide.key === CAR) ?? cars[0];
-  if (car) await picture(image, car.key);
+/** Puts a picture of the car on Play's tray; false without it. The game's drawing stays once it is there. */
+async function putCar(code: string, big: boolean): Promise<boolean> {
+  const next = document.createElement("img");
+  next.className = big ? "icon portrait" : "icon";
+  next.alt = "";
+  next.src = carPictureUrl(code, big);
+  try {
+    await next.decode();
+  } catch {
+    return false;
+  }
+  const image = find(".gtile-play .icon");
+  if (big || !image.matches(".portrait")) image.replaceWith(next);
+  return true;
 }
 
-const discPictures = () => Promise.all([picture(find("[data-background]"), "bg.top"), playCar()]);
+/** The player's car: as the game itself draws it, until then the disc's small picture. */
+async function playCar(name: HTMLElement): Promise<void> {
+  const drawn = new Set<string>();
+  let code = "";
+  await onCarDrawn((ready) => {
+    drawn.add(ready);
+    if (ready === code) void putCar(code, true);
+  });
+  const car = await homeCar().catch(() => null);
+  if (!car) return;
+  code = car.code;
+  name.textContent = car.name;
+  if ((car.drawn || drawn.has(code)) && (await putCar(code, true))) return;
+  await putCar(code, false);
+}
 
 /** These stop Play; the mods screen names them and has the buttons for them. */
 const MOD_PROBLEMS = ["E_CONFLICT", "E_PATCH_CONFLICT", "E_PATCH_OVERLAP", "E_PERMISSION_DENIED"];
@@ -113,6 +142,8 @@ async function playGame(button: HTMLButtonElement, ticker: Ticker, withoutMods =
   const back = () => {
     button.disabled = false;
     button.focus();
+    // The game ended the drawing of the car: once more, `car-drawn` tells when it is there.
+    if (!document.querySelector(".gtile-play .portrait")) void homeCar().catch(() => null);
   };
   ticker.say(t(lang, "play.starting"));
   try {
@@ -156,7 +187,22 @@ async function start(): Promise<void> {
     });
     return button;
   });
-  tiles.append(...buttons);
+  // Over Play's tray: whose car stands there, and the way to another one.
+  const change = document.createElement("button");
+  change.type = "button";
+  change.className = "car-choice";
+  change.dataset.key = "home.car";
+  const carName = document.createElement("span");
+  const label = document.createElement("span");
+  label.className = "car-change";
+  label.textContent = t(lang, "home.car");
+  change.append(label, carName);
+  change.addEventListener("focus", () => ticker.say(t(lang, "home.car.about")));
+  change.addEventListener("click", () => {
+    sessionStorage.setItem(RETURN, CAR);
+    location.replace("/cars.html");
+  });
+  tiles.append(...buttons, change);
 
   hints(
     find("[data-hints]"),
@@ -170,11 +216,11 @@ async function start(): Promise<void> {
   pushScope({ root: tiles, back: () => confirmQuit(lang) });
   await startNav({ screen: "home", lang, problem: (message) => ticker.say(t(lang, "report.failed", { message })) });
   await onPad((name) => ticker.say(t(lang, "home.pad", { name })));
-  await Promise.all([document.fonts.ready, discPictures()]);
+  await Promise.all([document.fonts.ready, picture(find("[data-background]"), "bg.top"), playCar(carName)]);
   // Coming back, the tile the player went in by is selected.
   const from = sessionStorage.getItem(RETURN);
   sessionStorage.removeItem(RETURN);
-  buttons[Math.max(0, TILES.findIndex((spec) => spec.id === from))]!.focus();
+  (from === CAR ? change : buttons[Math.max(0, TILES.findIndex((spec) => spec.id === from))]!).focus();
   ticker.say(t(lang, "home.welcome", { version: info.version }));
   document.body.dataset.ready = "true";
   await homeMusic();

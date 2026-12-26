@@ -193,6 +193,29 @@ struct LauncherFile {
     /// The mod server; the default until the player clears it.
     #[serde(default)]
     server: String,
+    /// The car on the home screen, "" for the default.
+    #[serde(default, deserialize_with = "text")]
+    car: String,
+    /// The launcher's own sound, in per cent.
+    #[serde(default = "full", deserialize_with = "percent")]
+    music_volume: u8,
+    #[serde(default = "full", deserialize_with = "percent")]
+    menu_volume: u8,
+}
+
+fn full() -> u8 {
+    100
+}
+
+/// A damaged volume or car is no reason to keep the player out: it counts as never set.
+fn percent<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<u8, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(from)?;
+    Ok(value.as_u64().and_then(|v| u8::try_from(v).ok()).filter(|&v| v <= 100).unwrap_or_else(full))
+}
+
+fn text<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<String, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(from)?;
+    Ok(value.as_str().unwrap_or_default().to_string())
 }
 
 pub struct LauncherState {
@@ -202,6 +225,11 @@ pub struct LauncherState {
     pub active_profile: String,
     /// The mod server of `launcher.json`; empty when the player chose none.
     pub server: String,
+    /// The car the player chose for the home screen; "" for the default. The disc may not have it.
+    pub car: String,
+    /// The launcher's music and menu sounds, in per cent.
+    pub music_volume: u8,
+    pub menu_volume: u8,
     /// Every installed version, and the folders that could not be loaded.
     pub library: Library,
     pub grants: PermissionBook,
@@ -259,6 +287,9 @@ impl LauncherState {
                 schema: "gt.launcher.v1".to_string(),
                 active_profile: VANILLA_ID.to_string(),
                 server: DEFAULT_SERVER.to_string(),
+                car: String::new(),
+                music_volume: full(),
+                menu_volume: full(),
             }
         };
         let active = active_profile_override.unwrap_or(file.active_profile);
@@ -271,6 +302,9 @@ impl LauncherState {
             store: ProfileStore::new(profiles_root),
             active_profile: active,
             server: file.server,
+            car: file.car,
+            music_volume: file.music_volume,
+            menu_volume: file.menu_volume,
             library: Library::default(),
             grants,
             pending_prompt: None,
@@ -376,11 +410,25 @@ impl LauncherState {
         self.write_launcher_file()
     }
 
+    /// The car on the home screen, "" for the default.
+    pub fn set_car(&mut self, code: &str) -> Result<()> {
+        self.car = code.to_string();
+        self.write_launcher_file()
+    }
+
+    pub fn set_volumes(&mut self, music: u8, menu: u8) -> Result<()> {
+        (self.music_volume, self.menu_volume) = (music.min(100), menu.min(100));
+        self.write_launcher_file()
+    }
+
     fn write_launcher_file(&self) -> Result<()> {
         let file = LauncherFile {
             schema: "gt.launcher.v1".to_string(),
             active_profile: self.active_profile.clone(),
             server: self.server.clone(),
+            car: self.car.clone(),
+            music_volume: self.music_volume,
+            menu_volume: self.menu_volume,
         };
         write_atomic(&self.paths.state_dir.join("launcher.json"), serde_json::to_string_pretty(&file).unwrap().as_bytes())
     }

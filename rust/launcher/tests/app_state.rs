@@ -536,3 +536,34 @@ fn the_mod_server_is_kept_only_when_it_may_be_asked() {
     drop(state);
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn the_volumes_and_the_car_are_kept_and_a_damaged_value_counts_as_none() {
+    let root = temp_root("sound");
+    let file = test_paths(&root).state_dir.join("launcher.json");
+    let read = |text: &str| {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, text).unwrap();
+        let state = LauncherState::open(test_paths(&root), None).unwrap();
+        (state.music_volume, state.menu_volume, state.car.clone(), state.server.clone())
+    };
+    // As 0.1.0 wrote it.
+    let old = r#"{ "schema": "gt.launcher.v1", "active_profile": "vanilla", "server": "https://gt.example.net" "#;
+    assert_eq!(read(&format!("{old}}}")), (100, 100, String::new(), "https://gt.example.net".into()));
+    for damaged in ["-1", "101", "1e9", "2.5", "\"loud\"", "null", "[7]", "300"] {
+        let text = format!("{old}, \"car\": 5, \"music_volume\": {damaged}, \"menu_volume\": 0 }}");
+        assert_eq!(read(&text), (100, 0, String::new(), "https://gt.example.net".into()), "{damaged}");
+    }
+
+    let mut state = LauncherState::open(test_paths(&root), None).unwrap();
+    state.set_volumes(30, 250).unwrap();
+    state.set_car("nsx_r_02").unwrap();
+    // Another choice writes the same file.
+    state.set_server("").unwrap();
+    drop(state);
+    let state = LauncherState::open(test_paths(&root), None).unwrap();
+    assert_eq!((state.music_volume, state.menu_volume, state.car.as_str()), (30, 100, "nsx_r_02"));
+    // The game reads settings.json: nothing of this is in it.
+    assert!(!test_paths(&root).state_dir.join("settings.json").exists());
+    let _ = fs::remove_dir_all(root);
+}

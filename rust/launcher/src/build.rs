@@ -406,9 +406,9 @@ impl Drop for tree::Tree {
     }
 }
 
-/// The builder and all it starts, as one thing that can be ended.
+/// A program and all it starts, as one thing that can be ended.
 #[cfg(unix)]
-mod tree {
+pub(crate) mod tree {
     use std::io;
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command};
@@ -435,7 +435,7 @@ mod tree {
 }
 
 #[cfg(windows)]
-mod tree {
+pub(crate) mod tree {
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::os::windows::process::CommandExt;

@@ -4,7 +4,7 @@
 .options .topbar { align-items: end; padding-bottom: 0; }
 .options .topbar h1 { align-self: center; }
 .options nav { display: flex; gap: 0.3rem; margin-left: auto; }
-.tab { min-height: 2.5rem; padding: 0 1.2rem; color: var(--text); background: linear-gradient(#3a3c3f, #161718 60%, #0b0b0c); border: 1px solid #000; border-bottom: 0; border-radius: 0.35rem 0.35rem 0 0; box-shadow: var(--shine); }
+.tab { min-height: 2.5rem; padding: 0 min(1.2rem, 2vw); color: var(--text); background: linear-gradient(#3a3c3f, #161718 60%, #0b0b0c); border: 1px solid #000; border-bottom: 0; border-radius: 0.35rem 0.35rem 0 0; box-shadow: var(--shine); }
 .tab[aria-selected="true"] { color: #fff; background: linear-gradient(#a9acae, #6a6d70 60%, #55585b); text-shadow: 0 1px 2px rgb(0 0 0 / 0.7); }
 .tab:focus { color: #0a0f12; background: var(--choice); text-shadow: none; }
 
