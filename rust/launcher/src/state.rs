@@ -786,6 +786,7 @@ impl LauncherState {
             self.settings = Settings::load(&settings_path)?;
         }
         let mut profile = self.active_profile_config()?;
+        let preset = profile.clone();
         // Decided by the preset as it is: its save stays the one the game uses.
         let modded_save = !profile.enabled.is_empty();
         if !with_mods {
@@ -819,7 +820,50 @@ impl LauncherState {
             let save = save_dir_for(&profile.id, &paths.data_root, &paths.standard_memstick, true)?;
             plan.set_save_dir(&save)?;
         }
+        let list = self.mods_list_path(&profile.id);
+        write_atomic(&list, &self.mods_list(&preset))?;
+        plan.argv.extend(["--mods-list".to_string(), list.to_string_lossy().replace('\\', "/")]);
         Ok(plan)
+    }
+
+    fn mods_list_path(&self, preset: &str) -> PathBuf {
+        self.paths.data_root.join("profiles").join(preset).join("mods.json")
+    }
+
+    /// What the game's Mods page shows: the installed mods, those of the preset first, in load order.
+    fn mods_list(&self, profile: &ProfileConfig) -> Vec<u8> {
+        let mut ids: Vec<&String> = profile.order.iter().chain(profile.enabled.iter().filter(|id| !profile.order.contains(id))).collect();
+        ids.extend(self.library.mods.keys().filter(|id| !profile.enabled.contains(*id)));
+        let mods: Vec<serde_json::Value> = ids
+            .into_iter()
+            .filter(|id| !BUILTIN_MODS.contains(&id.as_str()))
+            .filter_map(|id| self.running(profile, id))
+            .map(|m| {
+                serde_json::json!({
+                    "id": m.id, "name": m.name, "version": m.version, "author": m.author,
+                    "on": profile.enabled.contains(&m.id),
+                    // Only the launcher asks for a permission.
+                    "allowed": self.grants.granted(&m.id, m),
+                    "areas": gtcore::areas::of_dir(Path::new(&m.root)),
+                    "path": m.root.replace('\\', "/"),
+                })
+            })
+            .collect();
+        // No mod can be on in the preset of the plain game.
+        serde_json::json!({ "preset": profile.name, "plain": profile.id == VANILLA_ID, "mods": mods }).to_string().into_bytes()
+    }
+
+    /// The mods the player switched on the game's Mods page, `{"<id>": <on>}`, beside [`Self::mods_list_path`].
+    fn take_switches(&mut self) {
+        let path = self.mods_list_path(&self.active_profile).with_file_name("mods.wanted.json");
+        let Ok(text) = fs::read_to_string(&path) else { return };
+        let _ = fs::remove_file(&path);
+        for (id, on) in serde_json::from_str::<BTreeMap<String, bool>>(&text).unwrap_or_default() {
+            let switched = if on { self.enable_mod(&id) } else { self.disable_mod(&id) };
+            if let Err(e) = switched {
+                eprintln!("gtlauncher: mod '{id}' was not switched: {e}");
+            }
+        }
     }
 
     /// The program that plays the game.
@@ -846,10 +890,14 @@ impl LauncherState {
 
     /// Start the game with the active preset and wait for it.
     pub fn play(&mut self, pads: &dyn PadCtl, window: &dyn WindowCtl) -> Result<PlayOutcome> {
-        let plan = self.prepare_play()?;
-        let outcome = play(&plan, pads, window)?;
-        self.after_play();
-        Ok(outcome)
+        loop {
+            let plan = self.prepare_play()?;
+            let outcome = play(&plan, pads, window)?;
+            self.after_play();
+            if outcome != PlayOutcome::Again {
+                return Ok(outcome);
+            }
+        }
     }
 
     /// The plan of a game about to start.
@@ -875,11 +923,16 @@ impl LauncherState {
         absolute(&mut self.paths.data_root)?;
         absolute(&mut self.paths.standard_memstick)?;
         self.refresh_mods();
+        // Of a game whose end the launcher did not see: they count now, not after the next one. A reader leaves them alone.
+        if self.lock.is_some() {
+            self.take_switches();
+        }
         self.plan(with_mods)
     }
 
-    /// Read back the settings, which the game may have changed.
+    /// Read back the settings and the mods, which the player may have changed in the game.
     pub fn after_play(&mut self) {
+        self.take_switches();
         let path = self.paths.state_dir.join("settings.json");
         if path.is_file() {
             // The race was run either way: an unreadable file leaves the settings as they were.

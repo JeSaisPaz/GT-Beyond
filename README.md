@@ -22,6 +22,9 @@ Polyphony Digital. Gran Turismo and all car, maker and sponsor names and logos b
 - **HD textures:** use your own copy of the texture pack by Hanz0. It is not included.
 - **Controls:** keyboard, Xbox and PlayStation controllers with analogue pedals on R2 and L2, mouse in
   the menus. Everything can be changed in the launcher, most of it in the game too, also during a race.
+- **More pages in the main menu:** a music player with the game's tracks and your own files, a photo mode for
+  races, replays and the cars of your garage, a benchmark that also finds the best settings for your PC, and the
+  list of your mods with their switches.
 - **Mods:** the Workshop installs mods other players made. A preset keeps a set of mods with its own
   save, and a share code gives it to a friend.
 - **Learn GTTS:** short lessons in the scripting language mods are written in, tested in your game.
@@ -104,7 +107,7 @@ Rust 1.99 or newer, Node.js, and on Linux `libwebkit2gtk-4.1-dev libgtk-3-dev li
 ```sh
 npm ci --prefix rust/launcher/ui
 cargo run --manifest-path rust/Cargo.toml -p launcher --bin gt-beyond
-third_party/build_ffmpeg.sh    # the menu music decoder
+third_party/build_ffmpeg.sh    # the music decoder
 ```
 
 This starts the launcher alone. To build the game it also needs the game source, which every release

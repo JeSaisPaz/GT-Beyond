@@ -19,12 +19,16 @@ pub const E_PLAY_IO: &str = "E_PLAY_IO";
 
 /// gt_native's exit status without a usable graphics driver (runtime/native/native_window.hpp).
 const EXIT_NO_GRAPHICS: i32 = 4;
+/// The player asked for a new start on the game's Mods page (runtime/mod/api/host_mods.cpp).
+const EXIT_AGAIN: i32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "result", rename_all = "lowercase")]
 pub enum PlayOutcome {
     /// The player closed the window or left through the game.
     Closed,
+    /// The game wants to be started again, with what the player switched on its Mods page.
+    Again,
     /// The game found no graphics driver that can show a picture.
     #[serde(rename = "no_graphics")]
     NoGraphics { log: PathBuf },
@@ -93,6 +97,9 @@ pub fn play(plan: &LaunchPlan, pads: &dyn PadCtl, window: &dyn WindowCtl) -> Res
 
     if status.success() {
         return Ok(PlayOutcome::Closed);
+    }
+    if status.code() == Some(EXIT_AGAIN) {
+        return Ok(PlayOutcome::Again);
     }
     // The game's own log, then what it printed: one file to read or send.
     let said = fs::read(&printed).map_err(|e| fail(&printed, e))?;

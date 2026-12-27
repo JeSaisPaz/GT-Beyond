@@ -83,7 +83,7 @@ pub async fn play(app: AppHandle, window: WebviewWindow, without_mods: bool) -> 
         let data = data_dir()?;
         // The launcher is not locked while the game runs: other commands still answer.
         let launcher = app.state::<Launcher>();
-        let (update, plan) = launcher.with(&data, |state| {
+        let (update, mut plan) = launcher.with(&data, |state| {
             state.paths.game_exe.clone_from(&app.state::<GameExe>().0);
             // Whatever goes wrong with the update, the game starts.
             let update = if state.server.is_empty() || without_mods {
@@ -96,12 +96,17 @@ pub async fn play(app: AppHandle, window: WebviewWindow, without_mods: bool) -> 
             let plan = if without_mods { state.prepare_play_without_mods()? } else { state.prepare_play()? };
             Ok((update, plan))
         })?;
-        let outcome = run_game(&plan, &Pads(app.clone()), &Window(window))?;
-        launcher.with(&data, |state| {
-            state.after_play();
-            Ok(())
-        })?;
-        Ok(Played { outcome, update })
+        loop {
+            let outcome = run_game(&plan, &Pads(app.clone()), &Window(window.clone()))?;
+            let next = launcher.with(&data, |state| {
+                state.after_play();
+                Ok(if outcome == PlayOutcome::Again { Some(state.prepare_play()?) } else { None })
+            })?;
+            match next {
+                Some(again) => plan = again,
+                None => return Ok(Played { outcome, update }),
+            }
+        }
     })
     .await
     .map_err(|e| CoreError::new("E_JOB", e.to_string()))?

@@ -1126,10 +1126,10 @@ fn the_command_line_adds_shares_applies_and_updates_before_play() {
     let _ = fs::remove_dir_all(root);
 }
 
-/// A compiled script that calls these of the library, as its symbol table names them.
+/// A compiled script that names these symbols, as its symbol table does.
 fn calls(names: &[&str]) -> String {
-    let names: String = names.iter().map(|n| format!("{}{n}", char::from(n.len() as u8))).collect::<String>();
-    format!("ADCH012\0{}{names}", char::from(names.matches("gtts:").count() as u8))
+    let text: String = names.iter().map(|n| format!("{}{n}", char::from(n.len() as u8))).collect::<String>();
+    format!("ADCH012\0{}{text}", char::from(names.len() as u8))
 }
 
 #[test]
@@ -1166,5 +1166,22 @@ fn what_a_mod_changes_is_known_before_it_is_installed_and_an_update_that_does_mo
     server.publish(&root, "a", "1.2.0", "depends = [\"b\"]\n", &[(adc, &calls(&["gtts:career::setCredits"]))]);
     let report = update_preset(Some(&server), &mut state, "p").unwrap();
     assert_eq!((report.updated, report.widened.len()), (vec!["a".to_string()], 0));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_same_package_installed_under_0_2_0_raises_no_question_after_the_detection_changed() {
+    let root = temp_root("areas-old");
+    let mut server = Fake::default();
+    let adc = "build/adc/scripts/main.adc";
+    let script = calls(&["gtts:gameplay::launchDriftTrial", "physics", "playerSetup", "carId"]);
+    server.publish(&root, "a", "0.2.0", "", &[(adc, &script)]);
+    let mut state = launcher(&root);
+    add_with_dependencies(&server, &mut state, "a").unwrap();
+
+    server.publish(&root, "a", "0.3.0", "", &[(adc, &script)]);
+    let report = update_preset(Some(&server), &mut state, "p").unwrap();
+    assert_eq!(report.updated, ["a"]);
+    assert!(report.widened.is_empty(), "an unchanged package must not be asked about: {:?}", report.widened);
     let _ = fs::remove_dir_all(root);
 }

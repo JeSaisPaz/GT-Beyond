@@ -197,7 +197,7 @@ fn run() -> std::result::Result<(), String> {
                 let outcome = state.play(&NoScreen, &NoScreen).map_err(|e| e.to_string())?;
                 println!("{}", serde_json::json!(outcome));
                 match outcome {
-                    PlayOutcome::Closed => {}
+                    PlayOutcome::Closed | PlayOutcome::Again => {}
                     PlayOutcome::NoGraphics { log } => {
                         return Err(format!("no working graphics driver; log: {}", log.display()));
                     }

@@ -270,3 +270,74 @@ fn the_real_game_accepts_the_launch_plan() {
     assert_eq!(exit_with(&[]), Some(0), "{:?}", plan.argv);
     assert_eq!(exit_with(&["--rendering", "exact"]), Some(2), "the check can fail");
 }
+
+#[test]
+fn a_mod_switched_off_in_the_game_is_off_when_it_starts_again() {
+    let _one = one();
+    let root = root("switches");
+    // The first run switches the mod off and asks for a new start; the second just ends.
+    let game = fake_game(
+        &root,
+        r#"p="$d/profiles/p"; cp "$p/mods.json" "$d/list$(ls "$d" | grep -c '^list')"
+test -e "$d/list1" && exit 0
+printf '{"sample-dealer-of-the-day":false,"no-such-mod":true}' >"$p/mods.wanted.json"; exit 5"#,
+    );
+    let mut state = open(&root, &game);
+    state.create_preset("p", "P", None).unwrap();
+    state.select_profile("p").unwrap();
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/samples/dealer-of-the-day");
+    let id = state.install_from_dir(&sample).unwrap().mod_id;
+    state.enable_mod(&id).unwrap();
+    let screen = Screen::new(&root);
+    assert_eq!(state.play(&screen, &screen).unwrap(), PlayOutcome::Closed);
+    let on = |file: &str| {
+        let list: serde_json::Value = serde_json::from_str(&fs::read_to_string(root.join(file)).unwrap()).unwrap();
+        list["mods"].as_array().unwrap().iter().find(|m| m["id"] == id.as_str()).unwrap()["on"].as_bool().unwrap()
+    };
+    assert_eq!((on("list0"), on("list1")), (true, false));
+    assert!(state.active_profile_config().unwrap().enabled.is_empty());
+    assert!(!root.join("profiles/p/mods.wanted.json").exists());
+}
+
+/// Preset "p" with the sample mod on, and a game that keeps the list its Mods page would show.
+fn with_a_mod(root: &Path) -> (LauncherState, String) {
+    let game = fake_game(root, r#"cp "$d/profiles/p/mods.json" "$d/list""#);
+    let mut state = open(root, &game);
+    state.create_preset("p", "P", None).unwrap();
+    state.select_profile("p").unwrap();
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/samples/dealer-of-the-day");
+    let id = state.install_from_dir(&sample).unwrap().mod_id;
+    state.enable_mod(&id).unwrap();
+    (state, id)
+}
+
+fn shown_as_on(root: &Path, id: &str) -> bool {
+    let list: serde_json::Value = serde_json::from_str(&fs::read_to_string(root.join("list")).unwrap()).unwrap();
+    list["mods"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["on"].as_bool().unwrap()
+}
+
+#[test]
+fn the_mods_page_shows_the_presets_switches_when_started_without_mods() {
+    let _one = one();
+    let root = root("without-mods-list");
+    let (mut state, id) = with_a_mod(&root);
+    let screen = Screen::new(&root);
+    let plan = state.prepare_play_without_mods().unwrap();
+    launcher::play::play(&plan, &screen, &screen).unwrap();
+    assert!(shown_as_on(&root, &id));
+}
+
+#[test]
+fn switches_of_a_game_whose_end_nobody_saw_count_at_the_next_start() {
+    let _one = one();
+    let root = root("switches-left");
+    let (mut state, id) = with_a_mod(&root);
+    // The launcher was ended while the game ran: what was switched there is still waiting.
+    fs::create_dir_all(root.join("profiles/p")).unwrap();
+    fs::write(root.join("profiles/p/mods.wanted.json"), format!("{{\"{id}\":false}}")).unwrap();
+    let screen = Screen::new(&root);
+    state.play(&screen, &screen).unwrap();
+    assert!(!shown_as_on(&root, &id));
+    assert!(!state.active_profile_config().unwrap().enabled.contains(&id));
+    assert!(!root.join("profiles/p/mods.wanted.json").exists());
+}

@@ -2,7 +2,7 @@
   "schema": "gt.launch_plan.v2",
   "profile_id": "samples",
   "profile_resolved_path": "work/launcher-golden/profiles/samples/profile.resolved.json",
-  "profile_resolved_sha256": "f4e85ebdb0953d29c795cf36dc07caa1b747fc632d46087465c98bde71df0bfc",
+  "profile_resolved_sha256": "4f501a86156d5eb1eef378515dfd86b0a288b27c38a4c1c201138204e4ec2e6a",
   "mods_enabled": true,
   "forced_gpu_by_enhancement": false,
   "settings": {
@@ -108,6 +108,8 @@
     "rust/launcher/tests/fixtures/state/settings.json",
     "--controls",
     "work/launcher-golden/game/controls.ini",
+    "--music-dir",
+    "work/launcher-golden/music",
     "--psp-language",
     "1",
     "--ms0",
@@ -119,7 +121,9 @@
     "--profile-resolved",
     "work/launcher-golden/profiles/samples/profile.resolved.json",
     "--mods-enabled",
-    "--window"
+    "--window",
+    "--mods-list",
+    "work/launcher-golden/profiles/samples/mods.json"
   ],
   "env": {
     "GT_FONT_DIR": "work/launcher-golden/build/fonts",
