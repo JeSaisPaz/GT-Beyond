@@ -12,7 +12,7 @@ use launcher::integrity::installed_sha;
 use launcher::publish::{self, E_SIGN_IN, Published, Session, Submission};
 use launcher::source::{E_MOD_UNAVAILABLE, E_NO_SERVER, HttpSource, ModSource, RemoteMod};
 use launcher::state::{LauncherState, PermissionPrompt};
-use launcher::update::{UpdateReport, add_with_dependencies, changeable, update_preset};
+use launcher::update::{Coming, UpdateReport, add_with_dependencies, changeable, plan_add, update_preset_accepting};
 use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, State};
@@ -169,6 +169,12 @@ pub async fn workshop_icon(app: AppHandle, id: String, version: String) -> Resul
     Ok(Response::new(bytes.unwrap_or_default()))
 }
 
+/// What installing mod `id` would add to the preset in use, with what each changes.
+#[tauri::command]
+pub async fn workshop_plan(app: AppHandle, id: String) -> Result<Vec<Coming>> {
+    with_server(app, move |state, server| plan_add(server, state, &id)).await
+}
+
 #[tauri::command]
 pub async fn workshop_install(app: AppHandle, id: String) -> Result<Added> {
     with_server(app, move |state, server| install(state, server, &id)).await
@@ -185,11 +191,12 @@ pub async fn workshop_install_file(app: AppHandle, path: PathBuf) -> Result<Name
     on_state(app, move |state| install_file(state, &path)).await
 }
 
+/// `accept`: the `(id, version)` of updates that change more and that the player said yes to.
 #[tauri::command]
-pub async fn workshop_update(app: AppHandle) -> Result<UpdateReport> {
-    with_server(app, |state, server| {
+pub async fn workshop_update(app: AppHandle, accept: Vec<(String, String)>) -> Result<UpdateReport> {
+    with_server(app, move |state, server| {
         let preset = state.active_profile.clone();
-        update_preset(Some(server), state, &preset)
+        update_preset_accepting(Some(server), state, &preset, &accept)
     })
     .await
 }
@@ -260,6 +267,7 @@ mod tests {
             is_unsafe: false,
             enhancement: false,
             permissions: Vec::new(),
+            areas: None,
         }
     }
 

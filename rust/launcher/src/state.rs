@@ -153,6 +153,9 @@ pub struct PermissionPrompt {
     pub enhancement: bool,
     pub version: String,
     pub sha256: Option<String>,
+    /// What the mod changes (`gtcore::areas`), from this copy's files.
+    #[serde(default)]
+    pub areas: Vec<String>,
 }
 
 impl PermissionPrompt {
@@ -169,6 +172,7 @@ impl PermissionPrompt {
             permissions: manifest.permissions.clone(),
             is_unsafe: manifest.effective_unsafe(),
             enhancement: manifest.enhancement,
+            areas: gtcore::areas::of_dir(Path::new(&manifest.root)),
         }
     }
 }
@@ -537,6 +541,7 @@ impl LauncherState {
     /// rejected before anything is copied.
     pub fn install_from_dir(&mut self, source: &Path) -> Result<InstallResult> {
         let manifest = Manifest::load(source)?;
+        manifest.check_api()?;
         Self::scan_undeclared_permissions(&manifest)?;
         let id_dir = self.paths.mods_dir.join(&manifest.id);
         let installed_dir = id_dir.join(&manifest.version);
@@ -587,6 +592,7 @@ impl LauncherState {
     /// package's checksum beside it.
     pub(crate) fn add_to_library(&mut self, unpacked: &Path, v: &RemoteVersion) -> Result<()> {
         let io = |path: &Path, e: std::io::Error| CoreError::new(E_INSTALL_IO, format!("{}: {e}", path.display()));
+        Manifest::load(unpacked)?.check_api()?;
         // They would share a folder where upper and lower case are one.
         if self.library.mods.get(&v.id).is_some_and(|all| {
             all.iter().any(|m| m.version != v.version && m.version.eq_ignore_ascii_case(&v.version))

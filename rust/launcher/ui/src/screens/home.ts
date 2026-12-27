@@ -3,7 +3,7 @@
 // other pictures are ours.
 
 import { hints } from "../components/hints.js";
-import { ask, askPermission, problem } from "../components/ask.js";
+import { ask, askPermission, askWider, busy, offerUpdate, problem } from "../components/ask.js";
 import { confirmQuit } from "../components/quit.js";
 import { updateNews } from "../components/news.js";
 import { Ticker } from "../components/ticker.js";
@@ -19,8 +19,10 @@ import {
   openLog,
   play,
   shellInfo,
+  workshopUpdate,
   type CoreError,
   type UpdateReport,
+  type Widening,
 } from "../ipc.js";
 import { pushScope, startNav } from "../nav.js";
 
@@ -99,8 +101,25 @@ async function tell(update: UpdateReport, ticker: Ticker): Promise<void> {
   const news = updateNews(lang, update);
   if (update.offline) news.push(t(lang, "play.offline"));
   if (update.ask && (await askPermission(lang, update.ask))) news.push(t(lang, "play.nextTime"));
+  // Updates that change more: asked once after a game; the Workshop's Update asks again.
+  const accept: Widening[] = [];
+  for (const wider of update.widened ?? []) {
+    const later = `later:${wider.id}@${wider.version}`;
+    if (localStorage.getItem(later)) continue;
+    const answer = await askWider(lang, wider);
+    if (answer) accept.push(wider);
+    else if (answer === false) localStorage.setItem(later, "1");
+  }
+  if (accept.length) {
+    try {
+      news.push(...updateNews(lang, await busy(lang, workshopUpdate(accept))));
+    } catch (error) {
+      news.push(problem(lang, error));
+    }
+  }
   // Said together: the ticker holds one message.
   if (news.length) ticker.say(news.join(" "));
+  for (const [, error] of update.failed) if (await offerUpdate(lang, error)) break;
 }
 
 type AfterCrash = "again" | "plain" | "log";
@@ -159,6 +178,7 @@ async function playGame(button: HTMLButtonElement, ticker: Ticker, withoutMods =
     back();
     const { code } = error as CoreError;
     if (MOD_PROBLEMS.includes(code)) return location.replace("/mods.html");
+    if (await offerUpdate(lang, error)) return;
     await ask(lang, t(lang, "play.failed"), [problem(lang, error)], [{ value: true, key: "close" }]);
   }
 }

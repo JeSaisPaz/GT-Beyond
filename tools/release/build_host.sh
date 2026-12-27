@@ -65,7 +65,7 @@ cmake --build "$out/build" --target gt_native
 rm -rf "$out/host"
 mkdir -p "$out/host"
 cp "$out/build/gt_native" "$out/build/hdart.zip" "$out/host/"
-for name in libavcodec libavutil libswscale; do
+for name in libavformat libavcodec libavutil libswscale; do
     cp -L "$out"/ffmpeg/install/lib/$name.so.?? "$out/host/" 2>/dev/null || cp -L "$out"/ffmpeg/install/lib/$name.so.? "$out/host/"
 done
 strip --strip-debug "$out"/host/gt_native "$out"/host/lib*

@@ -149,6 +149,16 @@ export interface UpdateReport {
   /** Mods switched off because the server took their version back. */
   pulled?: string[];
   offline: boolean;
+  /** Updates waiting for a yes: they change more than the version in use. */
+  widened?: Widening[];
+}
+
+/** A mod and what it would change, or newly change. The names of areas are Rust's (`gtcore::areas`). */
+export interface Widening {
+  id: string;
+  name: string;
+  version: string;
+  areas: string[];
 }
 
 /** How a run of the game ended. */
@@ -297,6 +307,7 @@ export interface ModCard {
   unsafe: boolean;
   enhancement: boolean;
   permissions: string[];
+  areas: string[];
   warnings: Warning[];
 }
 
@@ -306,6 +317,7 @@ export interface PermissionPrompt {
   permissions: string[];
   unsafe: boolean;
   enhancement: boolean;
+  areas?: string[];
 }
 
 export interface Toggle {
@@ -416,6 +428,8 @@ export interface RemoteCard {
   unsafe: boolean;
   enhancement: boolean;
   permissions: string[];
+  /** From the server's scan; missing from a server older than the list. */
+  areas?: string[] | null;
   /** The version the preset runs. */
   installed: string | null;
   update: boolean;
@@ -457,7 +471,13 @@ export const workshopPrompt = (ids: string[]): Promise<PermissionPrompt | null> 
   window.__TAURI__.core.invoke("workshop_prompt", { ids });
 export const workshopInstallFile = (path: string): Promise<Named> =>
   window.__TAURI__.core.invoke("workshop_install_file", { path });
-export const workshopUpdate = (): Promise<UpdateReport> => window.__TAURI__.core.invoke("workshop_update");
+/** `accept`: the updates that change more which the player said yes to. */
+export const workshopUpdate = (accept: Widening[] = []): Promise<UpdateReport> =>
+  window.__TAURI__.core.invoke("workshop_update", { accept: accept.map(({ id, version }) => [id, version]) });
+/** What installing a mod would add to the preset; downloads it, installs nothing. */
+export const workshopPlan = (id: string): Promise<Widening[]> => window.__TAURI__.core.invoke("workshop_plan", { id });
+/** Opens the page where a newer GT Beyond is had. */
+export const updatePage = (): Promise<void> => window.__TAURI__.core.invoke("update_page");
 export const workshopAccount = (): Promise<string | null> => window.__TAURI__.core.invoke("workshop_account");
 export const workshopSignIn = (): Promise<string> => window.__TAURI__.core.invoke("workshop_sign_in");
 export const workshopPublish = (folder: string): Promise<Published> =>

@@ -2,8 +2,9 @@
 // for work that can be cancelled.
 
 import { t, type Lang } from "../i18n.js";
-import { answerPermission, cancelJob, type PermissionPrompt } from "../ipc.js";
+import { answerPermission, cancelJob, updatePage, type PermissionPrompt, type Widening } from "../ipc.js";
 import { pushScope } from "../nav.js";
+import { areaWords, bullets } from "./areas.js";
 
 export interface Choice<T> {
   value: T;
@@ -74,12 +75,52 @@ export function ask<T>(lang: Lang, title: string, lines: string[], choices: Choi
 export async function askPermission(lang: Lang, prompt: PermissionPrompt): Promise<boolean | null> {
   const lines = prompt.permissions.map((permission) => t(lang, `perm.${permission}`));
   if (prompt.unsafe) lines.unshift(t(lang, "perm.unsafe"));
+  const areas = areaWords(lang, prompt.areas);
+  if (areas.length) lines.push(t(lang, "area.title"), ...bullets(areas));
   const answer = await ask(lang, t(lang, "perm.title", { name: prompt.name }), lines, [
     { value: false, key: "perm.deny" },
     { value: true, key: "perm.allow" },
   ]);
   if (answer !== null) await answerPermission(prompt.mod_id, answer);
   return answer;
+}
+
+/**
+ * Before `mods` are installed: what each changes. True to go on; nothing is asked when none has
+ * anything to tell.
+ */
+export async function confirmInstall(lang: Lang, mods: Widening[]): Promise<boolean> {
+  const told = mods.map((mod) => ({ mod, words: areaWords(lang, mod.areas) })).filter(({ words }) => words.length);
+  if (!told.length) return true;
+  const lines = told.flatMap(({ mod, words }) => [...(mods.length > 1 ? [`${mod.name}:`] : [t(lang, "area.title")]), ...bullets(words)]);
+  const go = await ask(lang, t(lang, "install.title", { name: mods.at(-1)!.name }), lines, [
+    { value: false, key: "work.cancel" },
+    { value: true, key: "workshop.install" },
+  ]);
+  return go === true;
+}
+
+/** An update that changes more than the mod did: true to take it, false for not now, null when left. */
+export function askWider(lang: Lang, update: Widening): Promise<boolean | null> {
+  const lines = [t(lang, "widen.lead", { version: update.version }), ...bullets(areaWords(lang, update.areas))];
+  return ask(lang, t(lang, "widen.title", { name: update.name }), lines, [
+    { value: false, key: "widen.later" },
+    { value: true, key: "workshop.update" },
+  ]);
+}
+
+/**
+ * A mod for a newer mod library than this GT Beyond has: says which version it needs and offers the
+ * way to a newer GT Beyond. False, and nothing shown, for any other error.
+ */
+export async function offerUpdate(lang: Lang, error: unknown): Promise<boolean> {
+  if (!error || typeof error !== "object" || !("code" in error) || error.code !== "E_API_INCOMPATIBLE") return false;
+  const go = await ask(lang, t(lang, "mods.update_app"), [problem(lang, error)], [
+    { value: false, key: "close" },
+    { value: true, key: "mods.update_app" },
+  ]);
+  if (go) await updatePage().catch(() => null);
+  return true;
 }
 
 /** Holds the screen while `work` runs; Cancel asks Rust to stop it. */
@@ -133,6 +174,11 @@ export function problem(lang: Lang, error: unknown): string {
   const { code, message } = error as { code?: string; message?: string };
   const key = PROBLEMS[code ?? ""];
   if (!key) return t(lang, "error.other");
+  if (key === "error.api") {
+    // "mod 'x' requires api '^1.2', host api is 1.1.0"
+    const [, needs, has] = /requires api '[^\d']*([^']+)', host api is (\S+)/.exec(message ?? "") ?? [];
+    return t(lang, key, { needs: needs ?? "?", has: has ?? "?" });
+  }
   if (key !== "error.unavailable") return t(lang, key);
   // The list of mods that cannot be had: "not available: gone 2.0.0", or "the mod server has no mod 'x'".
   const list = (message ?? "")

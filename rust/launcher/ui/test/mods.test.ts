@@ -143,6 +143,7 @@ const card = (over: Partial<ModCard>): ModCard => ({
   unsafe: false,
   enhancement: false,
   permissions: [],
+  areas: [],
   warnings: [],
   ...over,
 });
@@ -489,6 +490,8 @@ test("the workshop is worked with the pad alone and the server's words stay text
     workshop_search: () => ({ mods: [remote({ installed: installed ? "1.0.0" : null })], page: 1, per_page: 1, total: 2 }),
     workshop_mod: () => remote({ installed: installed ? "1.0.0" : null }),
     workshop_icon: () => new ArrayBuffer(0),
+    // One word this GT Beyond does not know is left out.
+    workshop_plan: () => [{ id: "cup", name: "Cup", version: "1.0.0", areas: ["career", "physics", "from_the_future"] }],
     workshop_install: () => {
       installed = true;
       return { added: [{ id: "cup", name: "Cup" }], prompt: { mod_id: "cup", name: "Cup", permissions: ["fs"], unsafe: false } };
@@ -513,9 +516,20 @@ test("the workshop is worked with the pad alone and the server's words stay text
   assert.equal(injected(), 0);
   assert.ok(document.querySelector("[data-page]")!.textContent!.includes("<script>x()</script>"));
   await reachesAll(document.body);
-  // "No" to what it asks turns off what was just added.
+  // What it changes is said before anything is added; "Cancel" adds nothing.
   await goTo((b) => b.dataset.key === "workshop.install");
   await press("accept");
+  const told = () => document.querySelector("dialog")!.textContent!;
+  assert.ok(told().includes("Changes your credits and career") && told().includes("Changes how cars drive"), told());
+  assert.ok(!told().includes("from_the_future"), told());
+  await goTo((b) => b.dataset.key === "work.cancel");
+  await press("accept");
+  assert.equal(called("workshop_install").length, 0);
+  await goTo((b) => b.dataset.key === "workshop.install");
+  await press("accept");
+  await goTo((b) => !!b.closest("dialog") && b.dataset.key === "workshop.install");
+  await press("accept");
+  // "No" to what it asks turns off what was just added.
   await goTo((b) => b.dataset.key === "perm.deny");
   await press("accept");
   assert.deepEqual(called("set_enabled").at(-1), { id: "cup", enabled: false });
@@ -555,6 +569,43 @@ test("the workshop is worked with the pad alone and the server's words stay text
   await press("accept");
   assert.deepEqual(called("workshop_install_file"), [{ path: "/d/f.gtmod" }]);
   assert.deepEqual(called("set_enabled").at(-1), { id: "f", enabled: true });
+});
+
+test("an update that changes more waits for a yes, and a mod too new offers the newer GT Beyond", async () => {
+  const report = (over: object) => ({ updated: [], kept_old: [], failed: [], ask: null, widened: [], offline: false, ...over });
+  const wider = { id: "cup", name: "Cup", version: "1.1.0", areas: ["physics"] };
+  answers = {
+    workshop_search: () => ({ mods: [remote({ installed: "1.0.0", update: true, areas: ["races"] })], page: 1, per_page: 20, total: 1 }),
+    workshop_mod: () => remote({ installed: "1.0.0", update: true, areas: ["races"] }),
+    workshop_icon: () => new ArrayBuffer(0),
+    workshop_update: (args) => ((args.accept as unknown[]).length ? report({ updated: ["cup"] }) : report({ widened: [wider] })),
+    update_page: () => null,
+  };
+  await open("workshop", "?wider");
+  assert.equal(document.querySelector("[data-mods] .card-areas")!.textContent, "Starts races of its own");
+  await goTo((b) => b.dataset.id === "cup");
+  await press("accept");
+  await goTo((b) => b.dataset.key === "workshop.update");
+  await press("accept");
+  assert.ok(document.querySelector("dialog")!.textContent!.includes("Changes how cars drive"));
+  await goTo((b) => b.dataset.key === "widen.later");
+  await press("accept");
+  assert.deepEqual(called("workshop_update"), [{ accept: [] }]);
+  await goTo((b) => b.dataset.key === "workshop.update");
+  await press("accept");
+  await goTo((b) => !!b.closest("dialog") && b.dataset.key === "workshop.update");
+  await press("accept");
+  assert.deepEqual(called("workshop_update").at(-1), { accept: [["cup", "1.1.0"]] });
+  assert.ok(document.querySelector("[data-status]")!.textContent!.includes("cup"));
+
+  answers.workshop_update = () => Promise.reject({ code: "E_API_INCOMPATIBLE", message: "mod 'cup' requires api '^1.2', host api is 1.1.0" });
+  await goTo((b) => b.dataset.key === "workshop.update");
+  await press("accept");
+  const refused = document.querySelector("dialog")!.textContent!;
+  assert.ok(refused.includes("1.2") && refused.includes("1.1.0"), refused);
+  await goTo((b) => b.dataset.key === "mods.update_app");
+  await press("accept");
+  assert.equal(called("update_page").length, 1);
 });
 
 test("a car is found by maker and by words, and chosen with the pad alone", async () => {

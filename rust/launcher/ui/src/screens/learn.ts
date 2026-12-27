@@ -218,9 +218,14 @@ function show(lesson: Lesson): void {
     verdict,
     help,
   );
-  find("[data-panel]").replaceChildren(section);
+  const panel = find<HTMLElement>("[data-panel]");
+  panel.replaceChildren(section);
   say(t(lang, "learn.how"));
-  section.querySelector<HTMLButtonElement>(`[data-id="learn.test"]`)!.focus();
+  // A lesson opens at its top, the mission in sight. Test is chosen where it can be seen too, else the code.
+  panel.scrollTop = 0;
+  const run = section.querySelector<HTMLButtonElement>(`[data-id="learn.test"]`)!;
+  const seen = run.getBoundingClientRect().bottom <= panel.getBoundingClientRect().bottom;
+  (seen ? run : editor).focus({ preventScroll: true });
 }
 
 async function start(): Promise<void> {

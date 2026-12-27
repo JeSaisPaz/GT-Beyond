@@ -48,6 +48,7 @@
 .folder button { grid-row: 1 / 3; }
 
 .options footer { display: flex; align-items: center; gap: 1.6rem; min-height: 3.2rem; padding: 0.5rem 2rem; background: var(--mesh), linear-gradient(90deg, #0b0b0c, #3c3e40 50%, #0b0b0c); border-top: 1px solid #000; box-shadow: inset 0 1px 0 #55585b; }
+@media (max-width: 800px) { .options footer { flex-wrap: wrap; justify-content: flex-end; gap: 0.3rem 1rem; } .options footer .message { flex-basis: 100%; } }
 .message { flex: 1; color: var(--ink); }
 .message.bad { color: var(--bad); }
 /* The game's green button. */

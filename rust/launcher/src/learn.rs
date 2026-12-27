@@ -21,7 +21,8 @@ const PRESET: &str = "gtts-lesson";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LessonRun {
-    /// What the script did: the game's `[gtts]` lines, without the tag.
+    /// What the script did: the game's `[gtts]` lines without the tag, and as `log ...` what the script wrote with
+    /// `log()` or the error that ended it.
     pub trace: Vec<String>,
     /// Why the game did not load the script, if it did not.
     pub skipped: Option<String>,
@@ -78,9 +79,18 @@ pub fn run_lesson(plan: &LaunchPlan, pads: &dyn PadCtl, window: &dyn WindowCtl) 
 }
 
 fn read_run(printed: &str, outcome: PlayOutcome) -> LessonRun {
-    let script = format!("[mods] {PRESET}: scripts/main.ts skipped: ");
+    let own = format!("[mods] {PRESET}: ");
+    let script = format!("{own}scripts/main.ts skipped: ");
+    let did = |line: &str| {
+        if let Some(said) = line.strip_prefix("[gtts] ") {
+            return Some(said.to_string());
+        }
+        // Not the report of the script being loaded or left out.
+        let said = line.strip_prefix(&own).filter(|said| !said.starts_with("scripts/") || said.contains(" line "))?;
+        Some(format!("log {said}"))
+    };
     LessonRun {
-        trace: printed.lines().filter_map(|line| line.strip_prefix("[gtts] ")).map(str::to_string).collect(),
+        trace: printed.lines().filter_map(did).collect(),
         skipped: printed.lines().find_map(|line| line.strip_prefix(&script)).map(str::to_string),
         outcome,
     }
@@ -117,6 +127,12 @@ mod tests {
         let run = read_run(printed, PlayOutcome::Closed);
         assert_eq!(run.trace, ["event menu_open GTTopRoot", "notify hi"]);
         assert_eq!(run.skipped, None);
+        let printed = "[mods] gtts-lesson: scripts/main.ts loaded\n[mods] gtts-lesson: kept: visits\n[mods] other: no\n\
+                       [mods] gtts-lesson: scripts/main.ts line 3: calls nil. The mod is off until the next start.\n";
+        assert_eq!(
+            read_run(printed, PlayOutcome::Closed).trace,
+            ["log kept: visits", "log scripts/main.ts line 3: calls nil. The mod is off until the next start."],
+        );
         let printed = "[mods] gtts-lesson: scripts/main.ts skipped: it uses gtts:cars::x\n";
         assert_eq!(read_run(printed, PlayOutcome::Closed).skipped.as_deref(), Some("it uses gtts:cars::x"));
     }

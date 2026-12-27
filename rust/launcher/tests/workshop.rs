@@ -125,7 +125,7 @@ fn serve(stream: TcpStream, store: &Store, root: &Path) {
     reader.read_line(&mut line).unwrap();
     let mut words = line.split_whitespace();
     let (method, target) = (words.next().unwrap().to_string(), words.next().unwrap().to_string());
-    let (mut length, mut token) = (0, String::new());
+    let (mut length, mut token, mut part) = (0, String::new(), [None, None]);
     loop {
         let mut header = String::new();
         reader.read_line(&mut header).unwrap();
@@ -134,11 +134,28 @@ fn serve(stream: TcpStream, store: &Store, root: &Path) {
             length = value.trim().parse().unwrap();
         } else if name.eq_ignore_ascii_case("authorization") {
             token = value.trim().to_string();
+        } else if name.eq_ignore_ascii_case("x-upload-offset") {
+            part[0] = value.trim().parse::<usize>().ok();
+        } else if name.eq_ignore_ascii_case("x-upload-total") {
+            part[1] = value.trim().parse::<usize>().ok();
         }
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    let (status, body) = answer(store, &method, &target, &token, body, root);
+    let mut waiting = None;
+    if let [Some(offset), Some(total)] = part {
+        assert!(body.len() <= 64 << 20, "a part of {} bytes", body.len());
+        let kept = root.join("parts");
+        let mut whole = if offset == 0 { Vec::new() } else { fs::read(&kept).unwrap() };
+        assert_eq!(whole.len(), offset);
+        whole.extend_from_slice(&body);
+        if whole.len() < total {
+            fs::write(&kept, &whole).unwrap();
+            waiting = Some((202, serde_json::to_vec(&json!({ "received": whole.len() })).unwrap()));
+        }
+        body = whole;
+    }
+    let (status, body) = waiting.unwrap_or_else(|| answer(store, &method, &target, &token, body, root));
     let mut stream = &stream;
     write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
     stream.write_all(&body).unwrap();
@@ -254,6 +271,28 @@ fn publish_review_browse_install_update_and_pull() {
     state.select_profile("p").unwrap();
     let added = add_with_dependencies(&source, &mut state, "cup").unwrap();
     assert_eq!(added.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["library", "cup"]);
+
+    // More than one request may carry goes in parts, to the versions of a mod that is there.
+    for (version, parts) in [("2.0.0", "large"), ("2.1.0", "large")] {
+        let dir = make_mod(&root, parts, version, "", false);
+        let mut seed = 1u64;
+        for name in ["a.bin", "b.bin"] {
+            // Noise, so that the package stays as large.
+            let noise: Vec<u8> = (0..33 << 17)
+                .flat_map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    seed.to_le_bytes()
+                })
+                .collect();
+            fs::write(dir.join(name), noise).unwrap();
+        }
+        publish(&server, &signed, &dir, &Job::default()).unwrap();
+        let store = store.lock().unwrap();
+        let sent = store.iter().find(|v| v.manifest.id == parts && v.manifest.version == version).unwrap();
+        assert!(sent.bytes.len() > 64 << 20, "{}", sent.bytes.len());
+    }
 
     // The same publisher sends a newer version; the preset gets it.
     assert_eq!(send("cup", "1.1.0", about, true).unwrap().review_state, "approved");

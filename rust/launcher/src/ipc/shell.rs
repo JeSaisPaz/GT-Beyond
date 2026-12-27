@@ -134,6 +134,14 @@ pub fn hd_pack_page(app: AppHandle) -> Result<(), CoreError> {
     app.opener().open_url(HD_PACK_PAGE, None::<&str>).map_err(|e| CoreError::new(E_REPORT, e.to_string()))
 }
 
+/// Where a newer GT Beyond is had: a mod may need a newer mod library than this one has.
+const RELEASE_PAGE: &str = "https://github.com/JeSaisPaz/GT-Beyond/releases/latest";
+
+#[tauri::command]
+pub fn update_page(app: AppHandle) -> Result<(), CoreError> {
+    app.opener().open_url(RELEASE_PAGE, None::<&str>).map_err(|e| CoreError::new(E_REPORT, e.to_string()))
+}
+
 /// Opens a pre-filled GitHub issue in the player's browser.
 #[tauri::command]
 pub fn report(app: AppHandle, screen: String, key: String, lang: String) -> Result<(), CoreError> {

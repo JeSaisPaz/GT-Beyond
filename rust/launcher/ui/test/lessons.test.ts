@@ -72,6 +72,24 @@ const RUNS: Record<string, { solved: string[]; unsolved: string[] }> = {
     solved: [finished(2), "credits add 10000", finished(4)],
     unsolved: [finished(2), "credits add 10000", finished(4), "credits add 10000"],
   },
+  race: {
+    solved: [MENU, "race launch r_autumn_ps2", "notify Ready to race"],
+    unsolved: [MENU, "notify no course of this id"],
+  },
+  page: { solved: [MENU, "notify Box, box!", "notify Over and out"], unsolved: [MENU, "notify Over and out"] },
+  hud: { solved: ["event race_start", "log shown"], unsolved: ["event race_start", "log shape 0: colour is no colour"] },
+  save: {
+    solved: [MENU, "notify Visit 1", "log kept: visits", MENU, "notify Visit 2", "log kept: visits"],
+    unsolved: [MENU, "notify Visit 1", "log kept: ", MENU, "notify Visit 2", "log kept: "],
+  },
+  cup: {
+    solved: [MENU, "log rounds: 2", "championship spring entered fee=0", "race launch suzuka_east_ps2"],
+    unsolved: [MENU, "notify points must be a list of 1 to 4"],
+  },
+  physics: {
+    solved: ["event race_start", "log physics changed", "physics gravity=0.3", "physics car 0 grip=2"],
+    unsolved: ["event race_start", "log gravity: 0.1 to 10 is needed"],
+  },
 };
 
 test("a mission is passed by its solution's lines, not by the starting script's or by none", () => {

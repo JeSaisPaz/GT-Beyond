@@ -44,7 +44,7 @@ ALLOW = {
     "ip-address": ("tools/fonts/src/*.ttf",),
     # Our own icons and UI pictures. A picture of the PSP screen's size is flagged even here.
     "image": (
-        "rust/launcher/icons/*", "rust/launcher/ui/*", "mods/samples/*/icon.png", "mods/samples/*/pictures/*.png",
+        "rust/launcher/icons/*", "rust/launcher/ui/*", "mods/samples/*/icon.png", "mods/samples/*/logo.png", "mods/samples/*/pictures/*.png",
         "runtime/mod/gtts/pictures/*.png", "tools/gtts/live/tests/*/pictures/*.png",
     ),
     # A hand-made mod that overrides a file of the volume.

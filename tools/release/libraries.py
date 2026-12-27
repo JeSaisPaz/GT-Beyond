@@ -12,7 +12,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 # Built by us: third_party/build_ffmpeg.sh and the game's host (its own FFmpeg).
-OURS = ("libavcodec.so*", "libavutil.so*", "libswscale.so*")
+OURS = ("libavformat.so*", "libavcodec.so*", "libavutil.so*", "libswscale.so*")
 # Programs the AppImage takes from the system besides libraries.
 PROGRAMS = ("WebKitNetworkProcess", "WebKitWebProcess", "xdg-open")
 

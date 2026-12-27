@@ -42,6 +42,8 @@ pub struct ModCard {
     pub is_unsafe: bool,
     pub enhancement: bool,
     pub permissions: Vec<String>,
+    /// What the mod changes (`gtcore::areas`), from its installed files.
+    pub areas: Vec<String>,
     pub warnings: Vec<Warning>,
 }
 
@@ -84,6 +86,9 @@ pub fn cards(state: &LauncherState, preset: &str) -> Result<Vec<ModCard>> {
             if m.effective_unsafe() {
                 warn("mods.warn.unsafe", None);
             }
+            if m.check_api().is_err() {
+                warn("mods.warn.api", Some(m.api.trim_start_matches(['^', '~', '=', '>', ' ']).to_string()));
+            }
             if on && !state.grants.granted(&m.id, m) {
                 warn("mods.warn.permission", None);
             }
@@ -107,6 +112,7 @@ pub fn cards(state: &LauncherState, preset: &str) -> Result<Vec<ModCard>> {
                 is_unsafe: m.effective_unsafe(),
                 enhancement: m.enhancement,
                 permissions: m.permissions.clone(),
+                areas: gtcore::areas::of_dir(Path::new(&m.root)),
                 warnings,
             }
         })
@@ -122,6 +128,7 @@ pub fn cards(state: &LauncherState, preset: &str) -> Result<Vec<ModCard>> {
             is_unsafe: false,
             enhancement: false,
             permissions: Vec::new(),
+            areas: Vec::new(),
             warnings: vec![Warning { key: "mods.warn.broken", other: Some(error.message.clone()) }],
         }
     }));
@@ -468,6 +475,25 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn a_mod_for_a_newer_library_is_refused_at_installation_and_marked_on_its_card() {
+        let root = temp_root("newer");
+        let mut state = open(&root);
+        new_preset(&mut state, "Race day!", None).unwrap();
+        let dir = write_mod(&root, "newer", "");
+        state.install_from_dir(&dir).unwrap();
+        assert!(!keys(&cards(&state, "preset-race-day").unwrap()[0]).iter().any(|w| w.0 == "mods.warn.api"));
+        let toml = fs::read_to_string(dir.join("mod.toml")).unwrap().replace("^1", "^1.99");
+        fs::write(dir.join("mod.toml"), &toml).unwrap();
+        let error = state.install_from_dir(&dir).unwrap_err();
+        assert_eq!(error.code, gtcore::E_API_INCOMPATIBLE);
+        assert!(error.message.contains("'^1.99'") && error.message.contains(gtcore::API_VERSION), "{}", error.message);
+        // One that is there already, after a step back to an older GT Beyond.
+        fs::write(root.join("data/mods/newer/1.0.0/mod.toml"), &toml).unwrap();
+        state.refresh_mods();
+        assert_eq!(keys(&cards(&state, "preset-race-day").unwrap()[0]), [("mods.warn.api", Some("1.99"))]);
     }
 
     #[test]

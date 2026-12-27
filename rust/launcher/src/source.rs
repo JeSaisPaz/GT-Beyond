@@ -26,8 +26,10 @@ pub const E_SOURCE_TIMEOUT: &str = "E_SOURCE_TIMEOUT";
 /// for have no such limit; they can be cancelled.
 pub const PLAY_UPDATE_DEADLINE: Duration = Duration::from_secs(60);
 
-/// Largest package downloaded; `repo-server` accepts 32 MiB by default.
-pub const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest package downloaded: the largest mod.
+pub const MAX_PACKAGE_BYTES: u64 = gtcore::archive::MAX_MOD_BYTES;
+/// How long the server may take over an upload it has received, scanning it.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 /// Largest description of a mod and its versions.
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 /// A read that gets nothing for this long is given up, so cancelling never
@@ -60,6 +62,9 @@ pub struct RemoteMod {
     pub enhancement: bool,
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// What the mod changes, from the server's scan; `None` from a server older than the list.
+    #[serde(default)]
+    pub areas: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -305,11 +310,31 @@ impl HttpSource {
 
     /// `POST <base>/<path>` with a session's token: the status and the answer.
     pub fn post(&self, path: &str, token: Option<&str>, kind: &str, body: &[u8]) -> Result<(u16, Vec<u8>)> {
+        self.send(path, token, kind, body, None)
+    }
+
+    /// One part of a large upload: where it starts and how long the whole is (`repo-server`'s `upload.rs`).
+    pub fn post_part(&self, path: &str, token: &str, body: &[u8], offset: usize, total: usize) -> Result<(u16, Vec<u8>)> {
+        self.send(path, Some(token), "application/octet-stream", body, Some((offset, total)))
+    }
+
+    fn send(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        kind: &str,
+        body: &[u8],
+        part: Option<(usize, usize)>,
+    ) -> Result<(u16, Vec<u8>)> {
         self.check()?;
         let mut request = self.agent.post(format!("{}/{path}", self.base)).header("content-type", kind);
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
         }
+        if let Some((offset, total)) = part {
+            request = request.header("x-upload-offset", offset.to_string()).header("x-upload-total", total.to_string());
+        }
+        let request = request.config().timeout_recv_response(Some(ANSWER_TIMEOUT)).build();
         answer(request.send(body).map_err(offline)?)
     }
 

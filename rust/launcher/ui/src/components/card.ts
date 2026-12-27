@@ -2,6 +2,7 @@
 // versions and messages come from mods, so they only ever become text.
 
 import { t, type Lang } from "../i18n.js";
+import { areaWords } from "./areas.js";
 import { modIconUrl, type ModCard } from "../ipc.js";
 
 export type View = "grid" | "list";
@@ -40,6 +41,8 @@ export function renderCard(mod: ModCard, view: View, lang: Lang): HTMLButtonElem
 
   card.append(art, part("card-name", mod.name), part("card-version", mod.version), badges);
   if (mod.id) card.append(part("card-switch", t(lang, mod.enabled ? "mods.on" : "mods.off")));
+  const areas = areaWords(lang, mod.areas);
+  if (areas.length) card.append(part("card-areas", areas.join(" · ")));
   card.append(warnings);
   return card;
 }

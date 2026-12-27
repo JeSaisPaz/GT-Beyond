@@ -240,6 +240,9 @@ fn server_said(status: u16, answer: &[u8]) -> String {
     message.or(found).unwrap_or_else(|| format!("the server answered {status}"))
 }
 
+/// What one request carries at most: the Workshop's server stands behind Cloudflare, which passes 100 MB.
+const PART: usize = 64 << 20;
+
 /// Packs the mod in `folder` and sends it: a new mod, or a new version of one of ours.
 pub fn publish(server: &str, session: &Session, folder: &Path, job: &Job) -> Result<Published> {
     let failed = |why: String| CoreError::new(E_PUBLISH, why);
@@ -251,13 +254,30 @@ pub fn publish(server: &str, session: &Session, folder: &Path, job: &Job) -> Res
     let _ = std::fs::remove_file(&package);
     let bytes = packed?;
     let source = HttpSource::new(server, same_job(job))?;
-    let kind = "application/octet-stream";
-    let (mut status, mut answer) = source.post("mods", Some(&session.token), kind, &bytes)?;
+    let versions = format!("mods/{}/versions", percent_encode(&manifest.id));
     // Only "that mod is there already": the other refusals of a 409 (a quota) are the answer.
     let exists = |body: &[u8]| serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| v["error"]["code"] == "mod_exists");
-    if status == 409 && exists(&answer) {
-        let versions = format!("mods/{}/versions", percent_encode(&manifest.id));
-        (status, answer) = source.post(&versions, Some(&session.token), kind, &bytes)?;
+    let (mut status, mut answer);
+    if bytes.len() <= PART {
+        let kind = "application/octet-stream";
+        (status, answer) = source.post("mods", Some(&session.token), kind, &bytes)?;
+        if status == 409 && exists(&answer) {
+            (status, answer) = source.post(&versions, Some(&session.token), kind, &bytes)?;
+        }
+    } else {
+        // Asked first: the server says "there already" only once all of it has arrived.
+        let known = mine(server, session, job)?.iter().any(|sent| sent.id == manifest.id);
+        let path = if known { versions.as_str() } else { "mods" };
+        (status, answer) = (0, Vec::new());
+        for (number, part) in bytes.chunks(PART).enumerate() {
+            job.check()?;
+            (status, answer) = source.post_part(path, &session.token, part, number * PART, bytes.len())?;
+            // 202: this part is in, send the next.
+            if status != 202 {
+                break;
+            }
+            job.report((number * PART + part.len()) as u64, bytes.len() as u64);
+        }
     }
     if !matches!(status, 200 | 201) {
         return Err(failed(server_said(status, &answer)));

@@ -2,7 +2,7 @@
   "schema": "gt.launch_plan.v2",
   "profile_id": "samples",
   "profile_resolved_path": "work/launcher-golden/profiles/samples/profile.resolved.json",
-  "profile_resolved_sha256": "c374fe808aa737079a20a9597226b6965a1b06e57fda1da04e539a191380c20b",
+  "profile_resolved_sha256": "f4e85ebdb0953d29c795cf36dc07caa1b747fc632d46087465c98bde71df0bfc",
   "mods_enabled": true,
   "forced_gpu_by_enhancement": false,
   "settings": {

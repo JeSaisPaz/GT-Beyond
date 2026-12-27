@@ -1,7 +1,8 @@
 // The Workshop: the server's mods as folders, one mod's page, a package file from this computer,
 // and sending your own. Everything the server says reaches the page as text only.
 
-import { ask, askPermission, busy, problem } from "../components/ask.js";
+import { areaWords } from "../components/areas.js";
+import { ask, askPermission, askWider, busy, confirmInstall, offerUpdate, problem } from "../components/ask.js";
 import { pickFile } from "../components/files.js";
 import { hints } from "../components/hints.js";
 import { askText } from "../components/keyboard.js";
@@ -17,6 +18,7 @@ import {
   workshopInstallFile,
   workshopMine,
   workshopMod,
+  workshopPlan,
   workshopPrompt,
   workshopPublish,
   workshopSearch,
@@ -27,6 +29,7 @@ import {
   type PermissionPrompt,
   type RemoteCard,
   type Submission,
+  type Widening,
   type WorkshopPage,
 } from "../ipc.js";
 import { pushScope, startNav, type NavEvent } from "../nav.js";
@@ -120,6 +123,8 @@ function card(mod: RemoteCard): HTMLButtonElement {
     badges(mod),
     element("span", "card-switch", stateOf(mod)),
   );
+  const areas = areaWords(lang, mod.areas);
+  if (areas.length) card.append(element("span", "card-areas", areas.join(" · ")));
   card.addEventListener("click", () => void showMod(mod.id));
   return card;
 }
@@ -181,6 +186,9 @@ function drawMod(mod: RemoteCard): void {
     element("p", "", t(lang, version, { version: mod.latest_version, installed: mod.installed ?? "" })),
     element("p", "", mod.summary),
   );
+  const areas = areaWords(lang, mod.areas);
+  // One paragraph: a small window shows only a few lines here.
+  if (areas.length) text.append(element("p", "", `${t(lang, "area.title")} ${areas.join(" · ")}`));
   if (mod.unsafe) text.append(element("p", "warn", t(lang, "perm.unsafe")));
   if (mod.enhancement) text.append(element("p", "", t(lang, "mods.badge.enhancement")));
   if (mod.permissions.length) {
@@ -219,16 +227,21 @@ async function intoPreset(work: () => Promise<void>): Promise<void> {
     say("");
     await work();
   } catch (error) {
-    if ((error as CoreError).code !== "E_PROFILE_LOCKED") return say(problem(lang, error));
+    if ((error as CoreError).code !== "E_PROFILE_LOCKED") return refused(error);
     const name = await askText({ lang, title: t(lang, "workshop.preset"), max: 64 });
     if (!name?.trim()) return;
     try {
       await createPreset(name, null);
       await work();
     } catch (again) {
-      say(problem(lang, again));
+      await refused(again);
     }
   }
+}
+
+async function refused(error: unknown): Promise<void> {
+  say(problem(lang, error));
+  await offerUpdate(lang, error);
 }
 
 /**
@@ -250,6 +263,7 @@ async function allow(added: Named[], prompt: PermissionPrompt | null): Promise<v
 
 function install(mod: RemoteCard): Promise<void> {
   return intoPreset(async () => {
+    if (!(await confirmInstall(lang, await busy(lang, workshopPlan(mod.id))))) return;
     const { added, prompt } = await busy(lang, workshopInstall(mod.id));
     await allow(added, prompt);
     await showAgain();
@@ -267,15 +281,31 @@ async function showAgain(): Promise<void> {
 async function update(): Promise<void> {
   try {
     say("");
+    const accept: Widening[] = [];
+    const updated = new Set<string>();
     for (;;) {
-      const report = await busy(lang, workshopUpdate());
-      const news = report.offline ? [t(lang, "error.offline")] : updateNews(lang, report);
+      const report = await busy(lang, workshopUpdate(accept));
+      report.updated.forEach((id) => updated.add(id));
+      const news = report.offline ? [t(lang, "error.offline")] : updateNews(lang, { ...report, updated: [...updated] });
       say(news.join(" "));
-      if (!report.ask || !(await askPermission(lang, report.ask))) break;
+      if (report.ask) {
+        if (await askPermission(lang, report.ask)) continue;
+        break;
+      }
+      let more = false;
+      for (const wider of report.widened ?? []) {
+        if (await askWider(lang, wider)) {
+          accept.push(wider);
+          more = true;
+        }
+      }
+      if (more) continue;
+      for (const [, error] of report.failed) if (await offerUpdate(lang, error)) break;
+      break;
     }
     await showAgain();
   } catch (error) {
-    say(problem(lang, error));
+    await refused(error);
   }
 }
 

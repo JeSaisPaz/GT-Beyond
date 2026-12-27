@@ -46,7 +46,7 @@ export function packCompiler(out) {
       files[`lib/${file}`] = readFileSync(join(typescript, file), 'utf8');
     }
   }
-  for (const file of ['tools/adhoc/lib/builtins.d.ts', 'api/gtts.d.ts', 'api/gtts-manifest.json']) {
+  for (const file of ['tools/adhoc/lib/builtins.d.ts', 'api/gtts-lib.d.ts', 'api/gtts.d.ts', 'api/gtts-manifest.json']) {
     files[file] = readFileSync(join(repo, file), 'utf8');
   }
   writeFileSync(join(out, 'files.json'), JSON.stringify(files));

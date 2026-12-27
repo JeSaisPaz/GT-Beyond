@@ -1,10 +1,12 @@
 //! Dependencies and updates. A downloaded package waits in `<mods>/.download`
 //! until it is checked; a preset changes only after its save is backed up.
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gtcore::archive::{Limits, validate_entry_name};
+use gtcore::areas::{self, AREAS};
 use gtcore::job::{E_CANCELLED, Job};
 use gtcore::launch::{
     BUILTIN_MODS, E_PROFILE_LOCKED, Library, ModPin, ProfileConfig, VANILLA_ID, select,
@@ -15,7 +17,7 @@ use gtcore::resolver::{Clash, find_clashes};
 use gtcore::saves::{BACKUPS_KEPT, backup_save};
 use gtcore::{
     CoreError, E_DEP_MISSING, E_MANIFEST_FIELD, E_ORDER_CYCLE, E_PACKAGE_SIZE, Manifest, Result,
-    resolve, sha256_hex,
+    resolve, sha256_file,
 };
 
 use crate::integrity::installed_sha;
@@ -105,12 +107,12 @@ impl Staging {
         let kept = self.kept.join(format!("{id}.gtmod"));
         if !(fs::metadata(&kept).is_ok_and(|m| m.len() == v.size) && fs::copy(&kept, &package).is_ok()) {
             src.fetch(v, &package)?;
-        } else if fs::read(&package).map_or(true, |bytes| sha256_hex(&bytes) != v.sha256) {
+        } else if sha256_file(&package).map_or(true, |sha| sha != v.sha256) {
             src.fetch(v, &package)?;
         }
         let size = fs::metadata(&package).map_err(|e| io_err(&package, e))?.len();
         // The size is compared first: a file of the wrong size is never read.
-        if size != v.size || sha256_hex(&fs::read(&package).map_err(|e| io_err(&package, e))?) != v.sha256 {
+        if size != v.size || sha256_file(&package).map_err(|e| io_err(&package, e))? != v.sha256 {
             let message = format!("the download of '{id}' {} is damaged or was changed", v.version);
             return Err(CoreError::new(E_CHECKSUM, message).with_mod(id));
         }
@@ -293,19 +295,46 @@ pub(crate) fn backup(state: &LauncherState, preset: &str) -> Result<()> {
     Ok(())
 }
 
-/// Add mod `id` and what it needs to the active preset, at the server's newest
-/// versions. Returns what was downloaded, in load order. Permissions are asked
-/// through `pending_prompt`; the launch plan refuses a mod until granted.
-pub fn add_with_dependencies(
+/// What `areas.rs` finds in these mods, in the order of [`AREAS`].
+fn areas_of<'a>(mods: impl Iterator<Item = &'a Manifest>) -> Vec<String> {
+    let found: BTreeSet<String> = mods.flat_map(|m| areas::of_dir(Path::new(&m.root))).collect();
+    AREAS.iter().filter(|a| found.contains(**a)).map(|a| a.to_string()).collect()
+}
+
+/// A mod about to be installed, and what it changes.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Coming {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub areas: Vec<String>,
+}
+
+/// What [`add_with_dependencies`] would add, so that the player can be told first. The downloads are checked and
+/// kept for it; nothing is installed. What each mod changes is worked out from its files, not taken from the server.
+pub fn plan_add(src: &dyn ModSource, state: &mut LauncherState, id: &str) -> Result<Vec<Coming>> {
+    let Some((_, staging, order)) = prepare_add(src, state, id)? else {
+        return Ok(Vec::new());
+    };
+    let coming = order
+        .iter()
+        .map(|m| Coming { id: m.id.clone(), name: m.name.clone(), version: m.version.clone(), areas: areas_of([m].into_iter()) })
+        .collect();
+    staging.commit(state, &[])?;
+    Ok(coming)
+}
+
+/// The downloads and load order of adding `id` to the active preset, checked; `None` when it has the mod.
+fn prepare_add(
     src: &dyn ModSource,
     state: &mut LauncherState,
     id: &str,
-) -> Result<Vec<RemoteVersion>> {
+) -> Result<Option<(ProfileConfig, Staging, Vec<Manifest>)>> {
     check_id(id)?;
-    let mut profile = state.active_profile_config()?;
+    let profile = state.active_profile_config()?;
     changeable(&profile)?;
     if profile.enabled.iter().any(|e| e == id) {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let Some(latest) = src.latest(id)? else {
         return Err(CoreError::new(E_MOD_UNAVAILABLE, format!("the mod server has no mod '{id}'")).with_mod(id));
@@ -320,6 +349,20 @@ pub fn add_with_dependencies(
     let mut result = select(&profile, &state.library)?;
     result.extend_from_slice(&order);
     resolve(&result, &[], "")?;
+    Ok(Some((profile, staging, order)))
+}
+
+/// Add mod `id` and what it needs to the active preset, at the server's newest
+/// versions. Returns what was downloaded, in load order. Permissions are asked
+/// through `pending_prompt`; the launch plan refuses a mod until granted.
+pub fn add_with_dependencies(
+    src: &dyn ModSource,
+    state: &mut LauncherState,
+    id: &str,
+) -> Result<Vec<RemoteVersion>> {
+    let Some((mut profile, staging, order)) = prepare_add(src, state, id)? else {
+        return Ok(Vec::new());
+    };
     freeze_pins(state)?;
     let downloaded = staging.commit(state, &order)?;
     backup(state, &profile.id)?;
@@ -359,6 +402,8 @@ pub struct UpdateReport {
     pub held: Vec<PermissionPrompt>,
     /// The one of them to ask about now: the one a yes or no applies to.
     pub ask: Option<PermissionPrompt>,
+    /// Updates not taken because they change more than the version in use: they wait for the player's yes.
+    pub widened: Vec<Widening>,
     /// Mods switched off: the server pulled the version the preset ran, or a mod they need.
     pub pulled: Vec<String>,
     /// Updates not taken for another reason; the old version stays.
@@ -366,6 +411,16 @@ pub struct UpdateReport {
     pub offline: bool,
     /// The server took longer than the update before Play waits.
     pub timed_out: bool,
+}
+
+/// An update that would change something the version in use does not.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Widening {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// Only what is new.
+    pub areas: Vec<String>,
 }
 
 enum Obstacle {
@@ -396,6 +451,40 @@ fn replaced(now: &[Manifest], set: &[Manifest]) -> Vec<Manifest> {
     next
 }
 
+/// A mod with a newer version: its id, and that version with what it newly needs.
+type Update = (String, Vec<Manifest>);
+
+/// The updates that can be taken from `current`, and why the others cannot. Some only fit together: all of them
+/// are tried, else one by one.
+fn fitting(current: &[Manifest], updates: Vec<Update>) -> (Vec<Update>, Vec<(String, Obstacle)>) {
+    let all = updates.iter().fold(current.to_vec(), |next, (_, set)| replaced(&next, set));
+    let together = obstacle(current, &all).is_none();
+    let (mut now, mut taken, mut refused) = (current.to_vec(), Vec::new(), Vec::new());
+    for (id, set) in updates {
+        let next = replaced(&now, &set);
+        if !together && let Some(why) = obstacle(&now, &next) {
+            refused.push((id, why));
+            continue;
+        }
+        now = next;
+        taken.push((id, set));
+    }
+    (taken, refused)
+}
+
+/// What the update of `id` to `set` would change that the mods it replaces do not, unless the player said yes to
+/// that version.
+fn widening(current: &[Manifest], id: &str, set: &[Manifest], accepted: &[(String, String)]) -> Option<Widening> {
+    let new = set.iter().find(|m| m.id == id)?;
+    if accepted.iter().any(|(i, v)| i == id && *v == new.version) {
+        return None;
+    }
+    let before = areas_of(current.iter().filter(|m| set.iter().any(|s| s.id == m.id)));
+    let mut areas = areas_of(set.iter());
+    areas.retain(|area| !before.contains(area));
+    (!areas.is_empty()).then(|| Widening { id: id.to_string(), name: new.name.clone(), version: new.version.clone(), areas })
+}
+
 /// Bring the mods of `preset` to the server's newest versions, before Play. An
 /// update that cannot be taken leaves the old version in place and says why;
 /// `src` of `None`, or an unreachable server, changes nothing. Mods installed
@@ -405,8 +494,18 @@ pub fn update_preset(
     state: &mut LauncherState,
     preset: &str,
 ) -> Result<UpdateReport> {
+    update_preset_accepting(src, state, preset, &[])
+}
+
+/// [`update_preset`], with the `(id, version)` of the updates that change more and were allowed to.
+pub fn update_preset_accepting(
+    src: Option<&dyn ModSource>,
+    state: &mut LauncherState,
+    preset: &str,
+    accepted: &[(String, String)],
+) -> Result<UpdateReport> {
     let mut pulled = Vec::new();
-    let mut report = take_updates(src, state, preset, &mut pulled)?;
+    let mut report = take_updates(src, state, preset, accepted, &mut pulled)?;
     report.pulled = switch_off(state, preset, &pulled)?;
     Ok(report)
 }
@@ -440,6 +539,7 @@ fn take_updates(
     src: Option<&dyn ModSource>,
     state: &mut LauncherState,
     preset: &str,
+    accepted: &[(String, String)],
     pulled: &mut Vec<(String, String)>,
 ) -> Result<UpdateReport> {
     let mut report = UpdateReport::default();
@@ -505,21 +605,26 @@ fn take_updates(
         report.ask.clone_from(&ask);
         state.pending_prompt = ask;
     }
-
-    // Some updates only fit together: try all of them, else one by one.
-    let all = updates.iter().fold(current.clone(), |next, (_, set)| replaced(&next, set));
-    let together = obstacle(&current, &all).is_none();
-    let mut changed = Vec::new();
-    for (id, set) in updates {
-        let next = replaced(&current, &set);
-        if !together && let Some(why) = obstacle(&current, &next) {
-            match why {
-                Obstacle::Clash(clash) => report.kept_old.push((id, clash)),
-                Obstacle::Error(e) => report.failed.push((id, e)),
-            }
-            continue;
+    let (mut taken, mut refused) = fitting(&current, updates);
+    // An update that does more than the player has had until now waits until they have been told. Only one that
+    // could be taken is asked about.
+    report.widened = taken.iter().filter_map(|(id, set)| widening(&current, id, set, accepted)).collect();
+    if !report.widened.is_empty() {
+        taken.retain(|(id, _)| report.widened.iter().all(|w| w.id != *id));
+        // What is left may have fitted only together with one that waits.
+        let (still, more) = fitting(&current, taken);
+        taken = still;
+        refused.extend(more);
+    }
+    for (id, why) in refused {
+        match why {
+            Obstacle::Clash(clash) => report.kept_old.push((id, clash)),
+            Obstacle::Error(e) => report.failed.push((id, e)),
         }
-        current = next;
+    }
+    let mut changed = Vec::new();
+    for (id, set) in taken {
+        current = replaced(&current, &set);
         changed.extend(set);
         report.updated.push(id);
     }
@@ -552,6 +657,8 @@ fn take_updates(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use gtcore::sha256_hex;
 
     /// Serves packages from a folder.
     struct Folder(PathBuf);

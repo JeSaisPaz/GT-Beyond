@@ -20,7 +20,7 @@ use launcher::source::{
     E_SOURCE_TIMEOUT, MAX_PACKAGE_BYTES, ModSource, PLAY_UPDATE_DEADLINE, RemoteVersion,
 };
 use launcher::state::{LauncherPaths, LauncherState};
-use launcher::update::{add_with_dependencies, update_preset};
+use launcher::update::{add_with_dependencies, plan_add, update_preset, update_preset_accepting};
 
 fn temp_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("gtlauncher-update-{}-{name}", std::process::id()));
@@ -229,19 +229,21 @@ fn a_dependency_cycle_is_an_error() {
 }
 
 const ROW: &str = r#"{"format":"gt.specdb.row.v1","table":"CAR","ops":[{"row":"7"}]}"#;
+/// Another record, so that a mod changes tables before its update does so elsewhere.
+const OWN_ROW: &str = r#"{"format":"gt.specdb.row.v1","table":"CAR","ops":[{"row":"3"}]}"#;
 
 #[test]
 fn an_update_that_clashes_keeps_the_old_version_and_the_game_starts() {
     let root = temp_root("clash");
     let mut server = Fake::default();
-    server.publish(&root, "a", "1.0.0", "", &[]);
+    server.publish(&root, "a", "1.0.0", "", &[("patches/own.json", OWN_ROW)]);
     server.publish(&root, "b", "1.0.0", "", &[("patches/p.json", ROW)]);
     server.publish(&root, "c", "1.0.0", "", &[]);
     let mut state = launcher(&root);
     for id in ["a", "b", "c"] {
         add_with_dependencies(&server, &mut state, id).unwrap();
     }
-    server.publish(&root, "a", "2.0.0", "", &[("patches/p.json", ROW)]);
+    server.publish(&root, "a", "2.0.0", "", &[("patches/own.json", OWN_ROW), ("patches/p.json", ROW)]);
     server.publish(&root, "c", "2.0.0", "", &[]);
     // A preset without pins still keeps what it runs.
     let mut unpinned = preset(&state);
@@ -265,13 +267,13 @@ fn updates_that_only_fit_together_are_taken_together() {
     let root = temp_root("together");
     let mut server = Fake::default();
     server.publish(&root, "a", "1.0.0", "", &[("patches/p.json", ROW)]);
-    server.publish(&root, "b", "1.0.0", "", &[]);
+    server.publish(&root, "b", "1.0.0", "", &[("patches/own.json", OWN_ROW)]);
     let mut state = launcher(&root);
     add_with_dependencies(&server, &mut state, "a").unwrap();
     add_with_dependencies(&server, &mut state, "b").unwrap();
     // The record moves from one mod to the other.
     server.publish(&root, "a", "2.0.0", "", &[]);
-    server.publish(&root, "b", "2.0.0", "", &[("patches/p.json", ROW)]);
+    server.publish(&root, "b", "2.0.0", "", &[("patches/own.json", OWN_ROW), ("patches/p.json", ROW)]);
     let report = update_preset(Some(&server), &mut state, "p").unwrap();
     assert_eq!(report.updated, ["a", "b"]);
     assert!(report.kept_old.is_empty());
@@ -701,14 +703,14 @@ fn every_new_build_of_an_unsafe_mod_is_asked_about() {
 fn a_held_or_clashing_update_is_not_installed_for_other_presets() {
     let root = temp_root("held");
     let mut server = Fake::default();
-    server.publish(&root, "a", "1.0.0", "", &[]);
+    server.publish(&root, "a", "1.0.0", "", &[("patches/own.json", OWN_ROW)]);
     server.publish(&root, "b", "1.0.0", "", &[("patches/p.json", ROW)]);
     server.publish(&root, "c", "1.0.0", "", &[]);
     let mut state = launcher(&root);
     for id in ["a", "b", "c"] {
         add_with_dependencies(&server, &mut state, id).unwrap();
     }
-    server.publish(&root, "a", "2.0.0", "", &[("patches/p.json", ROW)]);
+    server.publish(&root, "a", "2.0.0", "", &[("patches/own.json", OWN_ROW), ("patches/p.json", ROW)]);
     server.publish(&root, "c", "2.0.0", UNSAFE, &[]);
     // A preset that does not pin "c" keeps the version it runs.
     state.create_preset("unpinned", "Unpinned", None).unwrap();
@@ -1121,5 +1123,48 @@ fn the_command_line_adds_shares_applies_and_updates_before_play() {
     play(&two, &["--server", ""]);
     play(&two, &["--server", "http://127.0.0.1:1"]);
     assert!(!gtlauncher(&two, &["--profile", "q", "--add-mod", "a"]).status.success(), "needs --server");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A compiled script that calls these of the library, as its symbol table names them.
+fn calls(names: &[&str]) -> String {
+    let names: String = names.iter().map(|n| format!("{}{n}", char::from(n.len() as u8))).collect::<String>();
+    format!("ADCH012\0{}{names}", char::from(names.matches("gtts:").count() as u8))
+}
+
+#[test]
+fn what_a_mod_changes_is_known_before_it_is_installed_and_an_update_that_does_more_waits() {
+    let root = temp_root("areas");
+    let mut server = Fake::default();
+    let adc = "build/adc/scripts/main.adc";
+    let reads = calls(&["gtts:career::credits"]);
+    server.publish(&root, "a", "1.0.0", "depends = [\"b\"]\n", &[(adc, &reads)]);
+    server.publish(&root, "b", "1.0.0", "", &[(adc, &calls(&["gtts:physics::setPhysics"]))]);
+    let mut state = launcher(&root);
+
+    let coming = plan_add(&server, &mut state, "a").unwrap();
+    let told: Vec<(&str, &[String])> = coming.iter().map(|c| (c.id.as_str(), &c.areas[..])).collect();
+    assert_eq!(told, [("b", &["physics".to_string()][..]), ("a", &[][..])]);
+    assert!(preset(&state).enabled.is_empty() && state.library.mods.is_empty(), "nothing is installed by asking");
+    add_with_dependencies(&server, &mut state, "a").unwrap();
+    assert_eq!(server.fetched.borrow().len(), 2, "what was fetched to tell is not fetched again");
+
+    server.publish(&root, "a", "1.1.0", "depends = [\"b\"]\n", &[(adc, &calls(&["gtts:career::addCredits"]))]);
+    let report = update_preset(Some(&server), &mut state, "p").unwrap();
+    assert!(report.updated.is_empty() && report.failed.is_empty());
+    assert_eq!((report.widened[0].id.as_str(), report.widened[0].version.as_str()), ("a", "1.1.0"));
+    assert_eq!(report.widened[0].areas, ["career"]);
+    assert_eq!(pins(&state), [pin("a", "1.0.0"), pin("b", "1.0.0")]);
+    // A yes for another version is none for this one.
+    let other = [("a".to_string(), "9.0.0".to_string())];
+    assert!(update_preset_accepting(Some(&server), &mut state, "p", &other).unwrap().updated.is_empty());
+    let yes = [("a".to_string(), "1.1.0".to_string())];
+    assert_eq!(update_preset_accepting(Some(&server), &mut state, "p", &yes).unwrap().updated, ["a"]);
+    assert_eq!(server.fetched.borrow().len(), 3);
+
+    // One that does no more goes straight in.
+    server.publish(&root, "a", "1.2.0", "depends = [\"b\"]\n", &[(adc, &calls(&["gtts:career::setCredits"]))]);
+    let report = update_preset(Some(&server), &mut state, "p").unwrap();
+    assert_eq!((report.updated, report.widened.len()), (vec!["a".to_string()], 0));
     let _ = fs::remove_dir_all(root);
 }

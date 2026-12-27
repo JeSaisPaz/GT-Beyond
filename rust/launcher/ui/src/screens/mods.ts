@@ -15,6 +15,7 @@ import {
   type ModCard,
   type PresetCard,
   shellInfo,
+  updatePage,
 } from "../ipc.js";
 import { pushScope, startNav, type NavEvent } from "../nav.js";
 
@@ -67,6 +68,9 @@ function bay(mod: ModCard): HTMLElement {
     );
   }
   if (waits(mod)) actions.append(action("mods.approve", () => void toggle(mod.id, true)));
+  if (mod.warnings.some((w) => w.key === "mods.warn.api")) {
+    actions.append(action("mods.update_app", () => void updatePage().catch((error) => say(problem(lang, error)))));
+  }
   bay.append(card, actions);
   bay.addEventListener("focusin", () => {
     selected = mod.id;
