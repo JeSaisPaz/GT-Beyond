@@ -246,6 +246,12 @@ pub struct LauncherState {
 impl LauncherState {
     /// The launcher of `paths.state_dir`; a second one is refused while this lives.
     pub fn open(paths: LauncherPaths, active_profile_override: Option<String>) -> Result<Self> {
+        if crate::lock::is_move_in_progress() {
+            return Err(CoreError::new(
+                crate::lock::E_SETUP_BUSY,
+                "GT Beyond is moving its data folder; wait for it to finish",
+            ));
+        }
         let lock = lock_data_dir(&paths.state_dir)?;
         Self::load(paths, active_profile_override, Some(lock))
     }
@@ -551,16 +557,25 @@ impl LauncherState {
         let staging = self.paths.mods_dir.join(format!(".install-{}-{}", manifest.id, std::process::id()));
         let _ = fs::remove_dir_all(&staging);
         Self::copy_tree(source, &staging)?;
-        // What is installed now did not come from a package.
-        let _ = fs::remove_file(id_dir.join(format!("{}.sha256", manifest.version)));
         fs::create_dir_all(&id_dir)
             .map_err(|e| CoreError::new(E_INSTALL_IO, format!("{}: {e}", id_dir.display())))?;
+        // Failure-atomic: the old version moves aside, the new one moves in, then the old is deleted.
+        let old = id_dir.join(format!(".old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&old);
         if installed_dir.exists() {
-            fs::remove_dir_all(&installed_dir)
+            fs::rename(&installed_dir, &old)
                 .map_err(|e| CoreError::new(E_INSTALL_IO, format!("{}: {e}", installed_dir.display())))?;
         }
-        fs::rename(&staging, &installed_dir)
-            .map_err(|e| CoreError::new(E_INSTALL_IO, format!("{}: {e}", installed_dir.display())))?;
+        if let Err(e) = fs::rename(&staging, &installed_dir) {
+            // The swap did not happen: put the old version back.
+            if old.exists() {
+                let _ = fs::rename(&old, &installed_dir);
+            }
+            return Err(CoreError::new(E_INSTALL_IO, format!("{}: {e}", installed_dir.display())));
+        }
+        let _ = fs::remove_dir_all(&old);
+        // What is installed now did not come from a package; the sidecar goes only after the swap.
+        let _ = fs::remove_file(id_dir.join(format!("{}.sha256", manifest.version)));
         let installed_manifest = Manifest::load(&installed_dir)?;
         let permissions = installed_manifest.permissions.clone();
         let requires_prompt = installed_manifest.needs_permission();
@@ -608,13 +623,24 @@ impl LauncherState {
         let id_dir = self.paths.mods_dir.join(&v.id);
         let target = id_dir.join(&v.version);
         fs::create_dir_all(&id_dir).map_err(|e| io(&id_dir, e))?;
+        // Failure-atomic: the old copy moves aside, the new one moves in, then the old is deleted.
+        let old = id_dir.join(format!(".old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&old);
         if target.exists() {
             // Not in the library, so it could not be loaded.
-            fs::remove_dir_all(&target).map_err(|e| io(&target, e))?;
+            fs::rename(&target, &old).map_err(|e| io(&target, e))?;
         }
         let record = integrity::record(unpacked, &v.sha256)?;
-        write_atomic(&id_dir.join(format!("{}.sha256", v.version)), record.as_bytes())?;
-        fs::rename(unpacked, &target).map_err(|e| io(&target, e))
+        if let Err(e) = fs::rename(unpacked, &target) {
+            // The swap did not happen: put the old copy back.
+            if old.exists() {
+                let _ = fs::rename(&old, &target);
+            }
+            return Err(io(&target, e));
+        }
+        let _ = fs::remove_dir_all(&old);
+        // The checksum sidecar is written only after the swap succeeded.
+        write_atomic(&id_dir.join(format!("{}.sha256", v.version)), record.as_bytes())
     }
 
     /// Answer the pending install permission prompt for `mod_id`.

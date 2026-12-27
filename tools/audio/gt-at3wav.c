@@ -74,7 +74,7 @@ int main(void) {
         }
         at += 8 + (size_t)bytes + (bytes & 1);
     }
-    if (!data || block == 0 || channels < 1 || channels > 2 || total == 0) die("unsupported ATRAC3plus file");
+    if (!data || block == 0 || channels < 1 || channels > 2 || rate < 8000 || rate > 96000 || total == 0) die("unsupported ATRAC3plus file");
 
     const AVCodec *decoder = avcodec_find_decoder(AV_CODEC_ID_ATRAC3P);
     AVCodecContext *codec = decoder ? avcodec_alloc_context3(decoder) : NULL;
@@ -91,7 +91,9 @@ int main(void) {
     const uint64_t frames = data_size / block;
     if (skip >= frames * FRAME) die("no samples");
     if (total > frames * FRAME - skip) total = (uint32_t)(frames * FRAME - skip);
-    const uint32_t pcm_bytes = total * channels * 2;
+    const uint64_t pcm = (uint64_t)total * channels * 2;
+    if (pcm > UINT32_MAX - 36) die("too many samples");
+    const uint32_t pcm_bytes = (uint32_t)pcm;
 
     fputs("RIFF", stdout);
     put(36 + pcm_bytes, 4);

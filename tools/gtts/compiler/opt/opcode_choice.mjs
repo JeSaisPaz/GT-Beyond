@@ -90,20 +90,29 @@ function analyzeHelper(ins) {
 
 function collectLocalHelpers(frame) {
   const map = new Map();
+  const assignCount = new Map();
   const ins = frame.instructions || [];
   for (let i = 0; i + 3 < ins.length; i++) {
     if (opName(ins[i + 1]) !== 'FUNCTION_CONST' || !ins[i + 1].child) continue;
     if (opName(ins[i + 2]) !== 'VARIABLE_PUSH' || opName(ins[i + 3]) !== 'ASSIGN_POP') continue;
     const syms = Array.isArray(ins[i + 2].operands.syms) ? ins[i + 2].operands.syms : [];
     if (syms.length !== 1) continue;
+    const key = `${syms[0]}:${Number(ins[i + 2].operands.idx) >>> 0}`;
+    assignCount.set(key, (assignCount.get(key) || 0) + 1);
     const pure = analyzePurity(ins[i + 1].child);
     if (!pure) continue;
-    map.set(`${syms[0]}:${Number(ins[i + 2].operands.idx) >>> 0}`, {
+    map.set(key, {
       ...pure,
       name: syms[0],
       slot: Number(ins[i + 2].operands.idx) >>> 0,
       module: false,
     });
+  }
+  // Only inline helpers whose slot is assigned exactly once.
+  // A slot assigned multiple times (reassignment, conditional assignment)
+  // would inline the wrong closure body at some call sites.
+  for (const [key, count] of assignCount) {
+    if (count > 1) map.delete(key);
   }
   return map;
 }
@@ -175,9 +184,19 @@ export function inlineHelpers(ir) {
   const out = cloneModule(ir);
   const helpers = new Map();
   const helperFrames = new Set();
-  for (const ins of out.root.instructions || []) {
+  // Track reassignments of module-level function names in the root frame.
+  // A name that is reassigned after its FUNCTION_DEFINE must not be inlined.
+  const reassigned = new Set();
+  const rootIns = out.root.instructions || [];
+  for (let i = 0; i + 3 < rootIns.length; i++) {
+    if (opName(rootIns[i + 1]) !== 'FUNCTION_CONST') continue;
+    if (opName(rootIns[i + 2]) !== 'VARIABLE_PUSH' || opName(rootIns[i + 3]) !== 'ASSIGN_POP') continue;
+    const syms = Array.isArray(rootIns[i + 2].operands.syms) ? rootIns[i + 2].operands.syms : [];
+    if (syms.length === 1) reassigned.add(syms[0]);
+  }
+  for (const ins of rootIns) {
     const info = analyzeHelper(ins);
-    if (info && info.name && !helpers.has(info.name)) {
+    if (info && info.name && !helpers.has(info.name) && !reassigned.has(info.name)) {
       helpers.set(info.name, info);
       helperFrames.add(ins.child);
     }

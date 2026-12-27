@@ -96,9 +96,24 @@ function layoutTree(frame) {
   };
 }
 
-function applyFrame(frame, tree) {
+function applyFrame(frame, tree, symbols) {
   if (!tree || !Array.isArray(tree.lines) || tree.lines.length !== frame.instructions.length) return false;
   const layout = tree.layout || {};
+  // Layout fields must be non-negative integers; params/captured pair a name with a non-negative slot index.
+  for (const field of ['stack', 'local', 'static']) {
+    const v = layout[field];
+    if (v !== undefined && (!Number.isInteger(v) || v < 0)) return false;
+  }
+  for (const field of ['params', 'captured']) {
+    const arr = layout[field];
+    if (arr === undefined) continue;
+    if (!Array.isArray(arr)) return false;
+    for (const entry of arr) {
+      if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Number.isInteger(entry[1]) || entry[1] < 0) return false;
+    }
+  }
+  // Every symbol the annotation references must exist in the module's symbol table.
+  const symsOk = (syms) => Array.isArray(syms) && syms.every((s) => typeof s === 'string' && symbols.has(s));
   frame.hasDebug = Boolean(layout.hasDebug);
   frame.version = layout.version;
   frame.source = layout.source;
@@ -111,6 +126,8 @@ function applyFrame(frame, tree) {
   frame.static = layout.static;
   const jumpSet = new Set();
   for (const [idx, target] of tree.jumps || []) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= frame.instructions.length) return false;
+    if (!Number.isInteger(target) || target < 0 || target > frame.instructions.length) return false;
     const ins = frame.instructions[idx];
     if (!ins || !ins.operands || ins.operands.target === undefined) return false;
     ins.operands.target = target;
@@ -126,15 +143,18 @@ function applyFrame(frame, tree) {
     ins.line = tree.lines[i] ?? 0;
     const e = tree.enc && tree.enc[i];
     if (e && e.kind === 'slot') {
+      if (!symsOk(e.syms) || !Number.isInteger(e.idx) || e.idx < 0) return false;
       o.syms = [...e.syms];
       o.idx = e.idx;
     } else if (e && e.kind === 'attr') {
+      if (!symsOk(e.syms)) return false;
       o.syms = [...e.syms];
     } else if (ins.op === 0x24 || ins.op === 0x26) {
       const syms = o.syms || [];
       const slotKey = syms[syms.length - 1];
       const s = tree.slots && Object.hasOwn(tree.slots, slotKey) ? tree.slots[slotKey] : null;
       if (s) {
+        if (!symsOk(s.syms) || !Number.isInteger(s.idx) || s.idx < 0) return false;
         o.syms = [...s.syms];
         o.idx = s.idx;
       }
@@ -142,13 +162,16 @@ function applyFrame(frame, tree) {
       const syms = o.syms || [];
       const attrKey = syms[syms.length - 1];
       const a = tree.attrs && Object.hasOwn(tree.attrs, attrKey) ? tree.attrs[attrKey] : null;
-      if (a) o.syms = [...a];
+      if (a) {
+        if (!symsOk(a)) return false;
+        o.syms = [...a];
+      }
     }
   }
   const childIns = frame.instructions.filter((ins) => ins.child);
   if (childIns.length !== (tree.children || []).length) return false;
   for (let k = 0; k < childIns.length; k++) {
-    if (!applyFrame(childIns[k].child, tree.children[k])) return false;
+    if (!applyFrame(childIns[k].child, tree.children[k], symbols)) return false;
   }
   return true;
 }
@@ -157,7 +180,8 @@ export function applyAnnotation(ir, payload) {
   if (!payload || payload.format !== 'gtts-v2' || !payload.root) {
     return { ok: false, reason: 'annotation format mismatch' };
   }
-  if (!applyFrame(ir.root, payload.root)) {
+  const symbols = new Set(ir.symbols ?? payload.symbolOrder ?? []);
+  if (!applyFrame(ir.root, payload.root, symbols)) {
     return { ok: false, reason: 'annotation structure mismatch' };
   }
   return { ok: true };

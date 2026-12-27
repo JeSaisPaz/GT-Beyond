@@ -319,6 +319,8 @@ pub(super) async fn on_state<T: Send + 'static>(
 }
 
 /// Like `on_state`, with the mod server of the settings. Cancelled by `cancel_job`.
+// shortcut: `work` (workshop install/update/plan, share apply) does HTTP under the launcher
+// mutex via on_state; upgrade by downloading into Staging before the lock, then locking to commit.
 pub(super) async fn with_server<T: Send + 'static>(
     app: AppHandle,
     work: impl FnOnce(&mut LauncherState, &dyn ModSource) -> Result<T> + Send + 'static,

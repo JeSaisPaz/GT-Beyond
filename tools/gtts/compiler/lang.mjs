@@ -153,6 +153,7 @@ export const languageMethods = {
   compileObjectAssignment(ctx, node, discard) {
     this.compileValue(node.right, ctx);
     const source = this.keep(ctx, node);
+    const type = this.options.checker.getTypeAtLocation(node.right);
     for (const property of node.left.properties) {
       let target;
       let key;
@@ -166,7 +167,12 @@ export const languageMethods = {
         this.error(property, 'UNSUPPORTED_DESTRUCTURING', 'assign each field to a name: ({ a, b: c } = value)');
       }
       source();
-      this.emit(ctx, 'ATTRIBUTE_EVAL', { syms: [key] }, property);
+      if (this.isRecordKey(type, key)) {
+        this.emit(ctx, 'STRING_CONST', { str: key }, property);
+        this.emit(ctx, 'ELEMENT_EVAL', {}, property);
+      } else {
+        this.emit(ctx, 'ATTRIBUTE_EVAL', { syms: [key] }, property);
+      }
       const got = this.keep(ctx, property);
       this.emitCopy(ctx, property, got);
       this.emitLValue(ctx, target, property);

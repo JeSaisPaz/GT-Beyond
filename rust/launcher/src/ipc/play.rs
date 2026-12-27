@@ -83,6 +83,9 @@ pub async fn play(app: AppHandle, window: WebviewWindow, without_mods: bool) -> 
         let data = data_dir()?;
         // The launcher is not locked while the game runs: other commands still answer.
         let launcher = app.state::<Launcher>();
+        // shortcut: update_before_play does HTTP while launcher.with holds the mutex, so a slow
+        // server blocks every other IPC command; upgrade by splitting update.rs into a fetch
+        // phase (no lock) and a commit phase (lock held).
         let (update, plan) = launcher.with(&data, |state| {
             state.paths.game_exe.clone_from(&app.state::<GameExe>().0);
             // Whatever goes wrong with the update, the game starts.

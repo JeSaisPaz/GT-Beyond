@@ -229,24 +229,10 @@ function show(lesson: Lesson): void {
 }
 
 async function start(): Promise<void> {
-  const info = await shellInfo();
-  lang = info.lang;
-  await loadStrings(lang);
-  localize(lang);
-  medals = await lessonMedals();
-
+  // Navigation first: the back button must work even when a load below fails.
   const leave = () => location.replace("/home.html");
   const back = () => (open ? list(open.id) : leave());
   find("[data-done]").addEventListener("click", back);
-  hints(
-    find("[data-hints]"),
-    [
-      { button: "accept", key: "hint.select" },
-      { button: "back", key: "hint.back" },
-      { button: "select", key: "hint.report" },
-    ],
-    lang,
-  );
   pushScope({
     root: document.body,
     back,
@@ -258,11 +244,29 @@ async function start(): Promise<void> {
       return true;
     },
   });
-  await startNav({ screen: "learn", lang, problem: (message) => say(t(lang, "report.failed", { message }), true) });
-  const wanted = lessonById(new URLSearchParams(location.search).get("lesson") ?? "");
-  if (wanted) show(wanted);
-  else list();
-  document.body.dataset.ready = "true";
+  try {
+    const info = await shellInfo();
+    lang = info.lang;
+    await startNav({ screen: "learn", lang, problem: (message) => say(t(lang, "report.failed", { message }), true) });
+    await loadStrings(lang);
+    localize(lang);
+    medals = await lessonMedals();
+    hints(
+      find("[data-hints]"),
+      [
+        { button: "accept", key: "hint.select" },
+        { button: "back", key: "hint.back" },
+        { button: "select", key: "hint.report" },
+      ],
+      lang,
+    );
+    const wanted = lessonById(new URLSearchParams(location.search).get("lesson") ?? "");
+    if (wanted) show(wanted);
+    else list();
+    document.body.dataset.ready = "true";
+  } catch (error) {
+    say(errorProblem(lang, error), true);
+  }
 }
 
 void start();

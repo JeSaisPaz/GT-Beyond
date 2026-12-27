@@ -306,6 +306,10 @@ pub async fn move_data(
         E_SETUP_BUSY => CoreError::new(E_PLAY_BUSY, "the game is running"),
         _ => error,
     })?;
+    // Hold a lock OUTSIDE the moved tree for the whole operation, so that
+    // LauncherState::open and play refuse while the move is in progress.
+    // A lock inside the data folder would block the Windows rename.
+    let move_guard = launcher::lock::lock_move()?;
     // Nothing in the folder may stay open: Windows would not let it be renamed.
     launcher.close();
     let cars = app.state::<Cars>();
@@ -319,6 +323,7 @@ pub async fn move_data(
     })
     .await
     .map_err(|e| CoreError::new(data_move::E_MOVE_IO, e.to_string()))?;
+    drop(move_guard);
     if let Err(error) = moved {
         launcher.open(&data)?;
         return Err(error);

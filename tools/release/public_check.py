@@ -63,6 +63,8 @@ _PROGRAMS = (
 _FONTS = ("*game-source/data/game/fonts/*.pgf",)
 DOWNLOAD_ALLOW = {
     "binary": _PROGRAMS + _THIRD_PARTY,
+    # hdart.zip, packed by the host's own build from our own sources.
+    "archive": ("*game-source/host/*/hdart.zip",),
     "game-data": _FONTS,
     "game-name": _FONTS,
     "image": ("GT Beyond.png", "gt-beyond.png", "usr/share/icons/*", "$PLUGINSDIR/*.bmp"),  # the last: NSIS's own
@@ -118,6 +120,9 @@ SECRETS = {
     "password on a command line": re.compile(rb"\bsshpass\s+-p\s*\S"),
     "password in the source": re.compile(
         rb"(?i)\b(?:password|passwd|api_?key|secret|token)[\"']?\s*[:=]\s*[\"'][^\"'\s$<>{}()]{12,}[\"']"
+    ),
+    "unquoted secret in the source": re.compile(
+        rb"(?i)\b(?:password|passwd|api_?key|secret|token)[\"']?\s*[:=]\s*[A-Za-z0-9+/_-]{16,}\d[A-Za-z0-9+/_-]*"
     ),
 }
 IPV4 = re.compile(rb"(?<![\w.-])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.-]*\d)(?!\w)")
@@ -303,8 +308,15 @@ def check_download(folder, known_hashes=KNOWN_HASHES):
     """Sorted (path, rule, message) findings of every file under `folder`."""
     known = known_disc_hashes(known_hashes)
     findings = []
+    root = Path(folder).resolve()
     for file in sorted(Path(folder).rglob("*")):
-        if file.is_file() and not file.is_symlink():
+        if file.is_symlink():
+            # A target inside the download is scanned by its own path; one escaping it is a finding.
+            if not file.resolve().is_relative_to(root):
+                findings.append((file.relative_to(folder).as_posix(), "symlink",
+                                 f"symlink points outside the download: {file.resolve()}"))
+            continue
+        if file.is_file():
             data = file.read_bytes()
             path = file.relative_to(folder).as_posix()
             found = file_findings(path, data, content_findings(data, known), DOWNLOAD_ALLOW)

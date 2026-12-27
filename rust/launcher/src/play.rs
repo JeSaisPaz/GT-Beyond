@@ -60,6 +60,9 @@ impl Drop for Away<'_> {
 /// Run the plan's game and wait for it to end. Every path in the plan must be absolute: the
 /// game runs in `plan.cwd`.
 pub fn play(plan: &LaunchPlan, pads: &dyn PadCtl, window: &dyn WindowCtl) -> Result<PlayOutcome> {
+    if crate::lock::is_move_in_progress() {
+        return Err(CoreError::new(E_PLAY_BUSY, "GT Beyond is moving its data folder; wait for it to finish"));
+    }
     let cwd = Path::new(&plan.cwd);
     let log = PathBuf::from(&plan.log);
     let logs = log.parent().unwrap_or(cwd);

@@ -13,6 +13,7 @@ export async function loadStrings(lang: Lang): Promise<void> {
   await Promise.all(
     [...new Set<Lang>(["en", lang])].map(async (code) => {
       const response = await fetch(`/locales/${code}.json`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       addStrings(code, (await response.json()) as Record<string, string>);
     }),
   );

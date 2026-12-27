@@ -53,6 +53,9 @@ impl Launcher {
     }
 
     /// Runs `work` on the state of `data`, opening it first.
+    // shortcut: the mutex is held for all of `work`, so closures doing network I/O (play.rs's
+    // update_before_play, mods.rs's with_server) block every other command; upgrade by fetching
+    // without the lock and locking only to apply results.
     pub fn with<T>(&self, data: &Path, work: impl FnOnce(&mut LauncherState) -> Result<T, CoreError>) -> Result<T, CoreError> {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if state.is_none() {

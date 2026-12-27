@@ -571,7 +571,14 @@ class Lowerer {
       }
     };
     for (const stmt of statements) {
-      if (ts.isFunctionDeclaration(stmt) && stmt.name) bind(stmt);
+      if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+        bind(stmt);
+        // Assign the closure at block entry, so a call before the declaration line finds it.
+        const child = this.compileFunctionLike(stmt, ctx.scope, ctx, false);
+        this.emitClosure(ctx, child, stmt);
+        this.emitLValue(ctx, stmt.name, stmt);
+        this.emit(ctx, 'ASSIGN_POP', {}, stmt);
+      }
       if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations.flatMap(bindingNames)) if (this.shared.has(decl)) bind(decl);
       }
@@ -1054,7 +1061,7 @@ class Lowerer {
       big = BigInt(node.text.replace(/_/g, '').replace(/n$/, ''));
       value = Number(big);
     } else {
-      value = Number(node.text);
+      value = Number(node.text.replace(/_/g, ''));
       if (Number.isInteger(value) && /^[0-9]+$/.test(node.text.replace(/_/g, ''))) {
         big = BigInt(node.text.replace(/_/g, '').replace(/n$/, ''));
       }
@@ -1972,6 +1979,8 @@ class Lowerer {
     if (ts.isFunctionDeclaration(stmt)) {
       if (!stmt.name) this.error(stmt, 'UNSUPPORTED_FUNCTION', 'anonymous function declaration');
       const name = stmt.name.text;
+      // Hoisted at block entry: the closure is already assigned, nothing to emit here.
+      if (!this.exact && this.declared.has(stmt)) return;
       let binding = this.exact ? ctx.scope.bindings.get(name) : this.declared.get(stmt);
       if (!binding) binding = this.declare(ctx, name, stmt);
       const child = this.compileFunctionLike(stmt, ctx.scope, ctx, false);

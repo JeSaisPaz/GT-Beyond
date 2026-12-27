@@ -38,9 +38,16 @@ def main():
     ap.add_argument("--game-source", required=True, type=Path)
     ap.add_argument("--zig", required=True, type=Path)
     ap.add_argument("--ffmpeg", required=True, type=Path)
-    ap.add_argument("--tauri", default=f"npx --yes @tauri-apps/cli@{pins['TAURI_CLI_VERSION']}")
+    # shortcut: the npx default downloads the Tauri CLI from npm at release time with no SHA-256
+    # check; upgrade by pinning its SHA-256 in pins.env (like ZIG_*_SHA256) and verifying it here,
+    # passing the verified CLI through --tauri.
+    default_tauri = f"npx --yes @tauri-apps/cli@{pins['TAURI_CLI_VERSION']}"
+    ap.add_argument("--tauri", default=default_tauri)
     ap.add_argument("--windows", action="store_true", help="cross-build the Windows installer")
     args = ap.parse_args()
+    if args.tauri == default_tauri:
+        print("bundle.py: warning: --tauri not given: the Tauri CLI is downloaded from npm without "
+              "SHA-256 verification (known issue, see the comment at --tauri)", file=sys.stderr)
 
     on_windows = platform.system() == "Windows"
     cross = args.windows and not on_windows
@@ -82,8 +89,8 @@ def main():
     if windows:
         licences.append(ROOT / "tools/release/zlib/LICENSE")  # in the game host
         licences += sorted((ROOT / "tools/release/webview2").iterdir())
-    if not (LAUNCHER / "ui/node_modules").is_dir():
-        run(shutil.which("npm"), "ci", "--prefix", LAUNCHER / "ui")
+    # Always: an existing node_modules is not necessarily what package-lock.json pins.
+    run(shutil.which("npm"), "ci", "--prefix", LAUNCHER / "ui")
     run(sys.executable, ROOT / "tools/release/notices.py", STAGE / "THIRD_PARTY_NOTICES.txt", *licences)
 
     # Keys are relative to rust/launcher, values are places in the download's resource folder.

@@ -41,6 +41,40 @@ pub fn lock_data_dir(dir: &Path) -> Result<DirLock> {
     }
 }
 
+/// The lock file held outside the data folder while it is being moved.
+/// Lives next to the pointer file so it survives the move and does not
+/// block the Windows rename of the data folder itself.
+pub fn move_lock_path() -> Option<std::path::PathBuf> {
+    crate::paths::pointer().and_then(|p| p.parent().map(|parent| parent.join("move-lock")))
+}
+
+/// Take the move lock, refusing if another process holds it.
+/// The guard must be held for the entire data-folder move.
+pub fn lock_move() -> Result<DirLock> {
+    let path = move_lock_path().ok_or_else(|| CoreError::new(E_LOCK_IO, "no home folder"))?;
+    let fail = |e: std::io::Error| CoreError::new(E_LOCK_IO, format!("{}: {e}", path.display()));
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(fail)?;
+    }
+    let file = File::options().write(true).create(true).truncate(false).open(&path).map_err(fail)?;
+    match file.try_lock() {
+        Ok(()) => Ok(DirLock(file)),
+        Err(TryLockError::WouldBlock) => Err(CoreError::new(
+            E_SETUP_BUSY,
+            "GT Beyond is moving its data folder; wait for it to finish".to_string(),
+        )),
+        Err(TryLockError::Error(e)) => Err(fail(e)),
+    }
+}
+
+/// Returns true if a data-folder move is in progress (the move lock is held
+/// by another process). Used by open/play to refuse during a move.
+pub fn is_move_in_progress() -> bool {
+    let Some(path) = move_lock_path() else { return false };
+    let Ok(file) = File::options().write(true).open(&path) else { return false };
+    file.try_lock().is_err()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

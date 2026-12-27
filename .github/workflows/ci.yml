@@ -22,12 +22,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
-            libx11-dev libxext-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev
+            libx11-dev libxext-dev libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev \
+            libavcodec-dev libavutil-dev
       - run: npm ci --prefix rust/launcher/ui
       - name: Screen tests
         run: npm test --prefix rust/launcher/ui --if-present
       - name: Rust tests
         run: cargo test --locked --manifest-path rust/Cargo.toml -p gtcore -p gt-build -p launcher
+      - name: Compiler tests
+        run: cd tools/gtts/compiler && node tests/run.mjs
+      - name: Optimizer tests
+        run: cd tools/gtts/compiler && node tests/opt.test.mjs
+      - name: C audio tool syntax check
+        run: cc -Wall -Wextra -c tools/audio/gt-at3wav.c -o /dev/null
       - name: Nothing unpublishable
         run: |
           python3 tools/release/public_check.py

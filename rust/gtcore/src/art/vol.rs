@@ -10,6 +10,9 @@ use crate::job::Job;
 use crate::recipe::valid_safe_relative_path;
 use crate::{CoreError, Result};
 
+/// Maximum declared (decompressed) size of a single GT.VOL entry.
+const MAX_ENTRY_SIZE: usize = 256 << 20; // 256 MiB
+
 /// The substitution/keystream table of the header, the table of contents and the file data
 /// (the same bytes are in the game's executable).
 #[rustfmt::skip]
@@ -116,6 +119,9 @@ impl Toc {
             let compressed = head & 2 != 0;
             let first = read_varint(&self.bytes, &mut p)?;
             let size = if compressed { read_varint(&self.bytes, &mut p)? } else { first };
+            if size > MAX_ENTRY_SIZE {
+                return Err(bad(format!("GT.VOL entry '{path}' declared size {size} exceeds limit")));
+            }
             self.entries.insert(path, Entry { offset, compressed, stored_size: first, size });
         }
         Ok(())

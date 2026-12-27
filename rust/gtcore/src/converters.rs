@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::art::vol::read_vol;
 use crate::recipe::{SourceFormat, StepOp, valid_safe_relative_path};
-use crate::{CoreError, Result, sha256_hex};
+use crate::{CoreError, Result, sha256_file};
 
 pub const E_SOURCE_IO: &str = "E_SOURCE_IO";
 pub const E_SOURCE_DENIED: &str = "E_SOURCE_DENIED";
@@ -72,7 +72,17 @@ impl ConverterRegistry {
             zstd::stream::encode_all(input, 3).map_err(|e| CoreError::new(E_CONVERTER_FAILED, format!("zstd compress: {e}")))
         }));
         registry.register(StepOp::Reencode, REENCODE_ZSTD_DECOMPRESS, Box::new(|input: &[u8]| {
-            zstd::stream::decode_all(input).map_err(|e| CoreError::new(E_CONVERTER_FAILED, format!("zstd decompress: {e}")))
+            use std::io::Read;
+            const MAX_DECOMPRESSED: u64 = 256 << 20; // 256 MiB
+            let mut decoder = zstd::stream::read::Decoder::new(input)
+                .map_err(|e| CoreError::new(E_CONVERTER_FAILED, format!("zstd decompress: {e}")))?;
+            let mut out = Vec::new();
+            (&mut decoder).take(MAX_DECOMPRESSED + 1).read_to_end(&mut out)
+                .map_err(|e| CoreError::new(E_CONVERTER_FAILED, format!("zstd decompress: {e}")))?;
+            if out.len() as u64 > MAX_DECOMPRESSED {
+                return Err(CoreError::new(E_CONVERTER_FAILED, format!("zstd decompress: output exceeds {MAX_DECOMPRESSED} bytes")));
+            }
+            Ok(out)
         }));
         registry
     }
@@ -135,9 +145,8 @@ fn latin1_to_utf8(input: &[u8]) -> Result<Vec<u8>> {
 pub fn source_digest(path: &Path, format: SourceFormat) -> Result<String> {
     match format {
         SourceFormat::GtPspIso | SourceFormat::GtPspVol => {
-            let bytes = fs::read(path)
-                .map_err(|e| CoreError::new(E_SOURCE_IO, format!("{}: {e}", path.display())))?;
-            Ok(sha256_hex(&bytes))
+            sha256_file(path)
+                .map_err(|e| CoreError::new(E_SOURCE_IO, format!("{}: {e}", path.display())))
         }
         SourceFormat::ExtractedDir => directory_digest(path),
     }
@@ -309,9 +318,20 @@ pub fn iso_lookup(root_file: &mut fs::File, target: &str) -> Result<(u64, usize)
 }
 
 fn extract_iso_file(source: &Path, input: &str) -> Result<Vec<u8>> {
+    const MAX_ISO_FILE_LEN: u64 = 256 << 20; // 256 MiB
     let mut file = fs::File::open(source)
         .map_err(|e| CoreError::new(E_SOURCE_IO, format!("{}: {e}", source.display())))?;
     let (extent, length) = iso_lookup(&mut file, input)?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| CoreError::new(E_SOURCE_IO, format!("{}: {e}", source.display())))?
+        .len();
+    if length as u64 > MAX_ISO_FILE_LEN || length as u64 > file_len {
+        return Err(CoreError::new(
+            E_SOURCE_FORMAT,
+            format!("ISO entry '{input}' declares implausible length {length}"),
+        ));
+    }
     read_exact_at(&mut file, extent * 2048, length)
 }
 

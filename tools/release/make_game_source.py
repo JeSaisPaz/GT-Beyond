@@ -17,6 +17,7 @@ import json
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -66,6 +67,10 @@ def main():
     for line in (root / "config/link_manifest.tsv").read_text().splitlines():
         if line and not line.startswith("#"):
             addr, src = line.split("\t")[:2]
+            # Reject paths that escape the checkout or the output directory.
+            src_path = Path(src)
+            if src_path.is_absolute() or ".." in src_path.parts:
+                sys.exit(f"make_game_source: bad path in link_manifest.tsv: {src!r}")
             if int(addr, 16) not in stubs:
                 folders.setdefault(src.rpartition("/")[0], {})[src] = None
                 files[src] = root / src
@@ -97,6 +102,8 @@ def main():
         files[host[-1]] = f
 
     digest = hashlib.sha256(json.dumps([units, flags, link]).encode())
+    # A failed run must not leave a previous source.json looking valid.
+    (out / "source.json").unlink(missing_ok=True)
     for path, src in sorted(files.items()):
         data = src.read_bytes()
         digest.update(f"{path}\0{len(data)}\0".encode())
