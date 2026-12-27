@@ -21,5 +21,6 @@ tools/audio
 tools/release
 # Read by the tests of gtcore and the launcher, and by public_check.py.
 mods/samples
+runtime/mod/tests/data/tone440.ogg
 scan/known_hashes.json
 schemas/mod.schema.json
