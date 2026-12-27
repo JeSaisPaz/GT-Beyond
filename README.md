@@ -34,7 +34,7 @@ Polyphony Digital. Gran Turismo and all car, maker and sponsor names and logos b
 - Playing together (Ad hoc) is not there yet; the game says so.
 - Not every one of the over 800 cars, and not every challenge, has been played to the end.
 - Photos, car paint and tracks stay as on the PSP without an HD texture pack.
-- A mod script that goes wrong ends the game. "Play without mods" starts it again.
+- A mod that breaks the game's own data can still end the game. "Play without mods" starts it again.
 - The programs are not signed, so Windows warns at the first start.
 
 Newer ones are in the [issues](https://github.com/JeSaisPaz/GT-Beyond/issues) and in the notes of each

@@ -43,7 +43,7 @@ export async function setUp(lang: Lang, screen: Screen, iso?: string): Promise<v
         await checkBuilder();
         // The card is behind the show now: Back asks to quit instead of stopping the build.
         screen.end("idle", "", "");
-        await runShow(lang);
+        await runShow(lang, state.updating);
       } else {
         location.replace(state.stage === "save_import" ? "/import.html?setup" : "/home.html");
         return;

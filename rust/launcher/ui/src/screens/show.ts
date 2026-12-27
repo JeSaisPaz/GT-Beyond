@@ -8,7 +8,7 @@ import { artPicture, cancelJob, onBuild, showCars, startBuild, type CoreError, t
 const SLIDE_MS = 8000;
 
 /** Builds the game unless it is already built, with the show on screen; resolves when it is. */
-export async function runShow(lang: Lang): Promise<void> {
+export async function runShow(lang: Lang, updating: boolean): Promise<void> {
   const panel = document.querySelector<HTMLElement>("[data-show]")!;
   const find = <E extends Element>(selector: string): E => panel.querySelector<E>(selector)!;
   const picture = find<HTMLImageElement>("[data-show-picture]");
@@ -22,6 +22,12 @@ export async function runShow(lang: Lang): Promise<void> {
   const button = find<HTMLButtonElement>("[data-show-button]");
 
   for (const other of document.querySelectorAll<HTMLElement>(".stage > .panel")) other.hidden = other !== panel;
+  // The page's words are a first start's.
+  if (updating) {
+    document.querySelector(".step")!.textContent = t(lang, "show.update.step");
+    find("h1").textContent = t(lang, "show.update.title");
+    find(".need").textContent = t(lang, "show.update.note");
+  }
 
   let next = 0;
   async function slide(cars: Slide[]): Promise<void> {

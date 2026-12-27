@@ -115,7 +115,8 @@ async function goTo(match: (button: HTMLElement) => boolean): Promise<void> {
 
 /** `again`: something new for a screen that was open before, which starts only when it is loaded. */
 async function open(page: string, again = ""): Promise<void> {
-  const html = read(`${page}.html`);
+  // The first screen's page is the window's own.
+  const html = read(page === "first" ? "index.html" : `${page}.html`);
   document.body.innerHTML = html.slice(html.indexOf(">", html.indexOf("<body")) + 1, html.indexOf("</body>"));
   delete document.body.dataset.ready;
   clickTargets.length = 0;
@@ -331,6 +332,29 @@ test("the presets screen is worked with the pad alone, and lists what a code lac
   assert.ok(code.textContent!.includes("GTB1-XY"));
   assert.deepEqual(shown(code).map((b) => b.textContent), ["Close"]);
   await press("back");
+});
+
+test("the build after an update says so; a first start's build keeps its words", async () => {
+  const words = async (updating: boolean, again: string): Promise<(string | null)[]> => {
+    answers = {
+      setup_state: () => ({ schema: "gt.setup.v1", stage: "build", iso: null, updating }),
+      show_cars: () => [],
+      start_build: () => new Promise(() => {}),
+    };
+    await open("first", again);
+    assert.equal(called("start_build").length, 1);
+    return [".step", "[data-show] h1", "[data-show] .need"].map((at) => document.querySelector(at)!.textContent);
+  };
+  assert.deepEqual(await words(false, "?new"), [
+    "First start",
+    "Building your game",
+    "This happens once. You can close GT Beyond at any time: the next start carries on.",
+  ]);
+  assert.deepEqual(await words(true, "?updated"), [
+    "Update",
+    "Updating GT Beyond",
+    "This takes a few minutes. Your saves, settings and mods stay.",
+  ]);
 });
 
 test("the save import is confirmed before anything is copied", async () => {

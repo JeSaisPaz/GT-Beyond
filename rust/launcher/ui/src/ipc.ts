@@ -44,6 +44,8 @@ export interface SetupState {
   schema: string;
   stage: "copy" | "art" | "build" | "save_import" | "done";
   iso: string | null;
+  /** The first start was over and a newer release is building the game again. */
+  updating: boolean;
 }
 
 export interface ShellInfo {
