@@ -18,7 +18,6 @@ use std::thread;
 
 use gtcore::art::Vol;
 use gtcore::delta;
-use gtcore::disc::REQUIRED_FILES;
 use gtcore::job::Job;
 use gtcore::sha256_hex;
 use serde::Deserialize;
@@ -368,11 +367,7 @@ fn unpack(options: &Options) -> Result<String> {
             put(&out.join("EBOOT.dec.BIN"), |part| fs::write(part, &bytes))?;
             Ok(sha256_hex(&bytes))
         }
-        None => {
-            decrypt::unpack(&options.disc, out)?;
-            let eboot = REQUIRED_FILES.iter().find(|f| f.path == "SYSDIR/EBOOT.BIN").expect("a required file");
-            Ok(eboot.sha256.to_string())
-        }
+        None => decrypt::unpack(&options.disc, out),
     }
 }
 

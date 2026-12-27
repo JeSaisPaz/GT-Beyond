@@ -6,7 +6,7 @@ support, mods and presets.
 
 **This is a public beta.** Expect faults, and keep a copy of saves you care about.
 
-**You need your own disc: Gran Turismo PSP, EU, UCES01245, version 2.00. No game data is included or can be provided.**
+**You need your own disc: Gran Turismo PSP, EU, UCES01245, version 2.00. No game data is included or can be provided.** The UMD and the PlayStation Store releases of that version all work.
 
 A free fan project. It is not made, endorsed or supported by Sony Interactive Entertainment or
 Polyphony Digital. Gran Turismo and all car, maker and sponsor names and logos belong to their owners.

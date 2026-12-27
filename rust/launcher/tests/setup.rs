@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gtcore::art::Lang;
-use gtcore::disc::DiscFile;
+use gtcore::disc::{Content, DiscFile};
 use gtcore::job::{E_CANCELLED, Job};
 use gtcore::{Result, sha256_hex};
 use launcher::build::{E_BUILD_MISSING, bundled_builder};
@@ -46,7 +46,7 @@ fn files() -> Vec<DiscFile> {
     PATHS
         .iter()
         .zip(contents())
-        .map(|(path, data)| DiscFile { path, size: data.len() as u64, sha256: sha256_hex(&data).leak() })
+        .map(|(path, data)| DiscFile { path, size: data.len() as u64, content: Content::Exact(sha256_hex(&data).leak()) })
         .collect()
 }
 
@@ -203,6 +203,21 @@ fn a_damaged_image_never_replaces_or_creates_a_file() {
     assert!(!temp.copied("USRDIR/GT.VOL.part").exists());
 }
 
+/// The UMD and the releases in the PlayStation Store differ in small files: whatever the image holds is copied
+/// whole, once.
+#[test]
+fn a_file_that_differs_between_releases_is_copied_as_it_is() {
+    let temp = Temp::new("any");
+    let mut files = files();
+    files[0] = DiscFile { path: "PARAM.SFO", size: 3, content: Content::Any };
+    let copy = || copy_disc(&temp.iso(), &temp.data(), &files, &PLENTY, &Job::default()).unwrap();
+    copy();
+    assert_eq!(fs::read(temp.copied("PARAM.SFO")).unwrap(), contents()[0]);
+    let written = fs::metadata(temp.copied("PARAM.SFO")).unwrap().modified().unwrap();
+    copy();
+    assert_eq!(fs::metadata(temp.copied("PARAM.SFO")).unwrap().modified().unwrap(), written);
+}
+
 #[test]
 fn a_later_stage_is_kept_when_nothing_has_to_be_copied() {
     let temp = Temp::new("stage");
@@ -248,7 +263,8 @@ fn convert_art_unpacks_the_build_tables_and_moves_on_only_when_done() {
     ]);
     let image = iso::image(&[("PSP_GAME/USRDIR/GT.VOL", &gtvol)]);
     fs::write(temp.iso(), image).unwrap();
-    let files = [DiscFile { path: "USRDIR/GT.VOL", size: gtvol.len() as u64, sha256: sha256_hex(&gtvol).leak() }];
+    let content = Content::Exact(sha256_hex(&gtvol).leak());
+    let files = [DiscFile { path: "USRDIR/GT.VOL", size: gtvol.len() as u64, content }];
     copy_disc(&temp.iso(), &temp.data(), &files, &PLENTY, &Job::default()).unwrap();
 
     let cancelled = Job::default();

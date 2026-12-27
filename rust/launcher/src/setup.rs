@@ -1,8 +1,8 @@
 //! First start: copy what GT Beyond needs from the disc image into the data folder, then convert
 //! what the build and the screens read from it.
 //!
-//! Every copied file is written as `*.part`, checked against its SHA-256 and only then renamed, so a
-//! final name holds a whole, right file. A rerun hashes what is there and copies only the rest:
+//! Every copied file is written as `*.part`, checked and only then renamed, so a final name holds a
+//! whole, right file. A rerun hashes what is there and copies only the rest:
 //! a cancel, a kill, a full disk or a removed ISO costs at most the file in hand.
 //!
 //! The caller holds the data folder's lock ([`crate::lock::lock_data_dir`]).
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use gtcore::art::{Lang, Vol, extract_art};
 use gtcore::converters::iso_lookup;
-use gtcore::disc::{DiscFile, REQUIRED_FILES};
+use gtcore::disc::{Content, DiscFile, REQUIRED_FILES, holds_program};
 use gtcore::job::Job;
 use gtcore::{CoreError, Result};
 use serde::{Deserialize, Serialize};
@@ -29,28 +29,13 @@ pub const SETUP_SCHEMA: &str = "gt.setup.v1";
 /// Free space asked for before the copy: the data (1.1 GB), the disc's art and the build.
 const MIN_FREE: u64 = 4 << 30;
 
-/// Copied besides the files the disc check reads: the game's pictures and two libraries.
+/// Copied besides the files the disc check reads: the game's pictures and two libraries. A release of the
+/// game may have its own; the game runs without them.
 const EXTRA_FILES: &[DiscFile] = &[
-    DiscFile {
-        path: "ICON0.PNG",
-        size: 4_019,
-        sha256: "de97a71af526dd98799836a9c19e4865a25061bfffd9eda078a317f258b79068",
-    },
-    DiscFile {
-        path: "PIC1.PNG",
-        size: 49_428,
-        sha256: "e8f23d5175c80bc6de87e769df4ea1b9b313c0afee14b00fce71c7e0298d9238",
-    },
-    DiscFile {
-        path: "USRDIR/MODULE/LIBFONT.PRX",
-        size: 20_720,
-        sha256: "cbef87d6822f4a9ac27141063f2b77ad149526fb18caac86e701a48d5dea5543",
-    },
-    DiscFile {
-        path: "USRDIR/MODULE/LIBSUPPREACC.PRX",
-        size: 19_408,
-        sha256: "c2b3afdfe4c9cdb17aba33bee06e930afa0103f25459f299578becd308a6b742",
-    },
+    DiscFile { path: "ICON0.PNG", size: 4_019, content: Content::Any },
+    DiscFile { path: "PIC1.PNG", size: 49_428, content: Content::Any },
+    DiscFile { path: "USRDIR/MODULE/LIBFONT.PRX", size: 20_720, content: Content::Any },
+    DiscFile { path: "USRDIR/MODULE/LIBSUPPREACC.PRX", size: 19_408, content: Content::Any },
 ];
 
 /// Everything the setup copies from the right disc.
@@ -222,18 +207,28 @@ pub fn finish_build(data: &Path) -> Result<()> {
 
 /// Whether `path` already is `file`.
 fn holds(path: &Path, file: &DiscFile, job: &Job, done: &mut u64, total: u64) -> Result<bool> {
-    if !fs::metadata(path).is_ok_and(|m| m.len() == file.size) {
+    let Some(size) = fs::metadata(path).ok().map(|m| m.len()).filter(|&size| file.fits(size)) else {
         return Ok(false);
-    }
+    };
     let Ok(mut existing) = File::open(path) else {
         return Ok(false);
     };
     let mut after = *done;
-    let right = hash(&mut existing, file.size, job, &mut after, total, |_| Ok(()))?.is_some_and(|h| h == file.sha256);
+    let digest = hash(&mut existing, size, job, &mut after, total, |_| Ok(()))?;
+    let right = is_right(file, path, digest.as_deref());
     if right {
         *done = after;
     }
     Ok(right)
+}
+
+/// Whether the whole file at `path`, of this SHA-256, is `file`.
+fn is_right(file: &DiscFile, path: &Path, digest: Option<&str>) -> bool {
+    digest.is_some_and(|digest| match file.content {
+        Content::Exact(sha256) => digest == sha256,
+        Content::Program(sha256) => fs::read(path).is_ok_and(|bytes| holds_program(&bytes, sha256)),
+        Content::Any => true,
+    })
 }
 
 fn copy_file(
@@ -255,7 +250,7 @@ fn copy_file(
         }
     };
     let (extent, length) = iso_lookup(source, &format!("PSP_GAME/{}", file.path)).map_err(|_| unreadable())?;
-    if length as u64 != file.size || source.seek(SeekFrom::Start(extent * 2048)).is_err() {
+    if !file.fits(length as u64) || source.seek(SeekFrom::Start(extent * 2048)).is_err() {
         return Err(unreadable());
     }
     let dest = root.join(file.path);
@@ -266,10 +261,10 @@ fn copy_file(
         let folder = dest.parent().unwrap_or(root);
         fs::create_dir_all(folder).map_err(|e| io_error(folder, e))?;
         let mut out = File::create(&part).map_err(|e| io_error(&part, e))?;
-        let digest = hash(source, file.size, job, done, total, |bytes| {
+        let digest = hash(source, length as u64, job, done, total, |bytes| {
             out.write_all(bytes).map_err(|e| io_error(&part, e))
         })?;
-        if digest.as_deref() != Some(file.sha256) {
+        if !is_right(file, &part, digest.as_deref()) {
             return Err(unreadable());
         }
         out.sync_all().map_err(|e| io_error(&part, e))?;

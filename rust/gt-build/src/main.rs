@@ -48,7 +48,7 @@ fn run(args: &[OsString]) -> Option<Result<(), CoreError>> {
     let source = get("--source").unwrap_or_else(|| shipped("game-source"));
     match command {
         "--version" => Some(Source::load(&source).map(|s| println!("gt-build {}", s.build_version()))),
-        "unpack" => Some(gt_build::decrypt::unpack(&get("--disc")?, &get("--out")?)),
+        "unpack" => Some(gt_build::decrypt::unpack(&get("--disc")?, &get("--out")?).map(drop)),
         _ => {
             let text = |name: &str| given.iter().find(|(n, _)| n == name).and_then(|(_, v)| v.to_str());
             if text("--protocol").is_some_and(|p| p != PROTOCOL.to_string()) {

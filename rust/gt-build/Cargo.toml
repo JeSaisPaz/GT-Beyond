@@ -7,14 +7,10 @@ rust-version.workspace = true
 description = "Prepares the game from the player's own disc copy"
 
 [dependencies]
-aes = "=0.9.4"
-cbc = "=0.2.1"
-cmac = "=0.8.0"
 gtcore = { path = "../gtcore" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-sha1 = "=0.11.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
