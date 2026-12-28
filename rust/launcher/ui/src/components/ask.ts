@@ -30,11 +30,15 @@ function open(dialog: HTMLDialogElement, back: (() => void) | undefined): void {
 function panel(kind: string, title: string): HTMLDialogElement {
   const dialog = document.createElement("dialog");
   dialog.className = `panel ask ${kind}`;
+  dialog.setAttribute("aria-label", title);
   const heading = document.createElement("h2");
   heading.textContent = title;
   dialog.append(heading);
   return dialog;
 }
+
+/** Numbers the dialogs' lines: one can be open over another. */
+let asked = 0;
 
 /**
  * Shows `title`, `lines` and one button per choice, the first one focused. The chosen value, or
@@ -46,6 +50,9 @@ export function ask<T>(lang: Lang, title: string, lines: string[], choices: Choi
   let result: T | null = null;
   const text = document.createElement("div");
   text.className = "ask-lines";
+  // Heard with the title: what is asked, not only the answer selected.
+  text.id = `ask-lines-${++asked}`;
+  dialog.setAttribute("aria-describedby", text.id);
   for (const line of lines) {
     const paragraph = document.createElement("p");
     paragraph.textContent = line;
@@ -87,13 +94,13 @@ export async function askPermission(lang: Lang, prompt: PermissionPrompt): Promi
 
 /**
  * Before `mods` are installed: what each changes. True to go on; nothing is asked when none has
- * anything to tell.
+ * anything to tell. The last one names the question unless `title` does.
  */
-export async function confirmInstall(lang: Lang, mods: Widening[]): Promise<boolean> {
+export async function confirmInstall(lang: Lang, mods: Widening[], title?: string): Promise<boolean> {
   const told = mods.map((mod) => ({ mod, words: areaWords(lang, mod.areas) })).filter(({ words }) => words.length);
   if (!told.length) return true;
   const lines = told.flatMap(({ mod, words }) => [...(mods.length > 1 ? [`${mod.name}:`] : [t(lang, "area.title")]), ...bullets(words)]);
-  const go = await ask(lang, t(lang, "install.title", { name: mods.at(-1)!.name }), lines, [
+  const go = await ask(lang, title ?? t(lang, "install.title", { name: mods.at(-1)!.name }), lines, [
     { value: false, key: "work.cancel" },
     { value: true, key: "workshop.install" },
   ]);
@@ -123,19 +130,22 @@ export async function offerUpdate(lang: Lang, error: unknown): Promise<boolean> 
   return true;
 }
 
-/** Holds the screen while `work` runs; Cancel asks Rust to stop it. */
-export async function busy<T>(lang: Lang, work: Promise<T>, content: HTMLElement[] = []): Promise<T> {
+/** Holds the screen while `work` runs; Cancel asks Rust to stop it, where Rust can (`stoppable`). */
+export async function busy<T>(lang: Lang, work: Promise<T>, content: HTMLElement[] = [], stoppable = true): Promise<T> {
   const dialog = panel("busy", t(lang, "work.title"));
-  const cancel = document.createElement("button");
-  cancel.type = "button";
-  cancel.className = "small";
-  cancel.dataset.key = "work.cancel";
-  cancel.textContent = t(lang, "work.cancel");
-  cancel.addEventListener("click", () => void cancelJob());
-  dialog.append(...content, cancel);
+  dialog.append(...content);
+  if (stoppable) {
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "small";
+    cancel.dataset.key = "work.cancel";
+    cancel.textContent = t(lang, "work.cancel");
+    cancel.addEventListener("click", () => void cancelJob());
+    dialog.append(cancel);
+  }
   // Escape must not hide the wait while the work goes on.
   dialog.addEventListener("cancel", (event) => event.preventDefault());
-  open(dialog, () => void cancelJob());
+  open(dialog, stoppable ? () => void cancelJob() : undefined);
   try {
     return await work;
   } finally {
@@ -147,6 +157,7 @@ const PROBLEMS: Record<string, string> = {
   E_NO_SERVER: "error.server",
   E_SOURCE_OFFLINE: "error.offline",
   E_SOURCE_TIMEOUT: "error.offline",
+  E_SOURCE_BUSY: "error.offline",
   E_MOD_UNAVAILABLE: "error.unavailable",
   E_SHARE_CODE: "error.code",
   E_PROFILE_LOCKED: "error.locked",
@@ -187,4 +198,13 @@ export function problem(lang: Lang, error: unknown): string {
     .replace(/^'|'$/g, "")
     .trim();
   return t(lang, key, { message: list || "?" });
+}
+
+/**
+ * Rust's or the mod server's own words, in English, where `problem` cannot say why: an author has to
+ * know what to change. Null when the player's sentence says it all.
+ */
+export function reason(error: unknown): string | null {
+  const { code, message } = error as { code?: string; message?: string };
+  return message && (code === "E_PUBLISH" || !PROBLEMS[code ?? ""]) ? message : null;
 }

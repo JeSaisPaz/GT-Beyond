@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 
 use gtcore::{CoreError, Result};
 
-use crate::lock::lock_data_dir;
+use crate::lock::{lock_data_dir, lock_game, place_file};
 
 pub const E_UNINSTALL_IO: &str = "E_UNINSTALL_IO";
 
 /// Folders and files of the data folder that hold nothing of the player's.
 const OURS: &[&str] = &[
     "art", "build", "cache", "disc", "game", "learn", "logs", "mods", "webview", "grants.json", "launcher.json",
-    "learn.json", "lock", "settings.json", "setup.json",
+    "learn.json", "lock", "settings.json", "settings.json.bad", "setup.json",
 ];
 
 /// The folder of a memory stick that holds saves.
@@ -29,13 +29,15 @@ pub fn uninstall(data: &Path, pointer: Option<&Path>, web: &[PathBuf]) -> Result
         {
             // The window holds the folder's lock, a running game the one of its logs.
             let _window = lock_data_dir(data)?;
-            let _game = lock_data_dir(&data.join("logs"))?;
+            let _game = lock_game(&data.join("logs"))?;
         }
         remove_ours(data).map_err(|e| CoreError::new(E_UNINSTALL_IO, format!("{}: {e}", data.display())))?;
     }
     let failed = |path: &Path, e: io::Error| CoreError::new(E_UNINSTALL_IO, format!("{}: {e}", path.display()));
     if let Some(pointer) = pointer {
-        remove(pointer).map_err(|e| failed(pointer, e))?;
+        for file in [pointer, &place_file(pointer)] {
+            remove(file).map_err(|e| failed(file, e))?;
+        }
         if let Some(folder) = pointer.parent() {
             // Only when empty.
             let _ = fs::remove_dir(folder);

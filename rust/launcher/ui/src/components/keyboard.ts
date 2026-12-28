@@ -150,6 +150,7 @@ export function askText(options: Omit<KeyboardOptions, "done">): Promise<string 
   const { promise, resolve } = Promise.withResolvers<string | null>();
   const dialog = document.createElement("dialog");
   dialog.className = "panel keyboard-dialog";
+  dialog.setAttribute("aria-label", options.title);
   let result: string | null = null;
   const keyboard = new Keyboard({
     ...options,

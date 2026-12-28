@@ -6,6 +6,7 @@ import { hints } from "../components/hints.js";
 import { ask, askPermission, askWider, busy, offerUpdate, problem } from "../components/ask.js";
 import { confirmQuit } from "../components/quit.js";
 import { updateNews } from "../components/news.js";
+import { offerNewer } from "../components/newer.js";
 import { Ticker } from "../components/ticker.js";
 import { tile, type TileSpec } from "../components/tile.js";
 import { loadStrings, localize, t, type Lang } from "../i18n.js";
@@ -154,11 +155,18 @@ function askWithoutGraphics(): Promise<AfterCrash | null> {
   ]);
 }
 
+/** Whether a game is being started: the other tiles, the car and Quit wait for it. */
+const held = (): boolean => find("[data-tiles]").getAttribute("aria-busy") === "true";
+const hold = (on: boolean): void => find("[data-tiles]").setAttribute("aria-busy", String(on));
+
 /** The window hides while the game runs; a game that did not end well is told about. */
 async function playGame(button: HTMLButtonElement, ticker: Ticker, withoutMods = false): Promise<void> {
-  // A second press before the window is gone must not start a second game.
+  // A second press before the window is gone must not start a second game, and the screen stays until
+  // the game has answered: what it says is told here.
   button.disabled = true;
+  hold(true);
   const back = () => {
+    hold(false);
     button.disabled = false;
     button.focus();
     // The game ended the drawing of the car: once more, `car-drawn` tells when it is there.
@@ -199,6 +207,7 @@ async function start(): Promise<void> {
       ticker.say(t(lang, `home.${spec.id}.about`));
     });
     button.addEventListener("click", () => {
+      if (held()) return;
       if (spec.id === "play") void playGame(button, ticker);
       else {
         sessionStorage.setItem(RETURN, spec.id);
@@ -219,6 +228,7 @@ async function start(): Promise<void> {
   change.append(label, carName);
   change.addEventListener("focus", () => ticker.say(t(lang, "home.car.about")));
   change.addEventListener("click", () => {
+    if (held()) return;
     sessionStorage.setItem(RETURN, CAR);
     location.replace("/cars.html");
   });
@@ -233,7 +243,7 @@ async function start(): Promise<void> {
     ],
     lang,
   );
-  pushScope({ root: tiles, back: () => confirmQuit(lang) });
+  pushScope({ root: tiles, back: () => void (held() || confirmQuit(lang)) });
   await startNav({ screen: "home", lang, problem: (message) => ticker.say(t(lang, "report.failed", { message })) });
   await onPad((name) => ticker.say(t(lang, "home.pad", { name })));
   await Promise.all([document.fonts.ready, picture(find("[data-background]"), "bg.top"), playCar(carName)]);
@@ -243,6 +253,7 @@ async function start(): Promise<void> {
   (from === CAR ? change : buttons[Math.max(0, TILES.findIndex((spec) => spec.id === from))]!).focus();
   ticker.say(t(lang, "home.welcome", { version: info.version }));
   document.body.dataset.ready = "true";
+  void offerNewer(lang, held);
   await homeMusic();
 }
 

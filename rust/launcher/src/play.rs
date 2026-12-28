@@ -4,13 +4,13 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use gtcore::launch::LaunchPlan;
 use gtcore::{CoreError, Result};
 use serde::Serialize;
 
-use crate::lock::{E_SETUP_BUSY, lock_data_dir};
+use crate::lock::lock_game;
 
 /// A game is already running from this data folder.
 pub const E_PLAY_BUSY: &str = "E_PLAY_BUSY";
@@ -69,11 +69,9 @@ pub fn play(plan: &LaunchPlan, pads: &dyn PadCtl, window: &dyn WindowCtl) -> Res
     let logs = log.parent().unwrap_or(cwd);
     let printed = log.with_extension("out.log");
     let fail = |path: &Path, error: io::Error| CoreError::new(E_PLAY_IO, format!("{}: {error}", path.display()));
-    // Held while the game runs: one game per data folder (the lock makes the folder).
-    let _running = lock_data_dir(logs).map_err(|error| match error.code.as_str() {
-        E_SETUP_BUSY => CoreError::new(E_PLAY_BUSY, "the game is already running"),
-        _ => error,
-    })?;
+    // Held while the game runs: one game per data folder (the lock makes the folder). The game takes it
+    // over should this process end first.
+    let running = lock_game(logs)?;
     fs::create_dir_all(cwd).map_err(|e| fail(cwd, e))?;
     let output = File::create(&printed).map_err(|e| fail(&printed, e))?;
     let errors = output.try_clone().map_err(|e| fail(&printed, e))?;
@@ -88,7 +86,7 @@ pub fn play(plan: &LaunchPlan, pads: &dyn PadCtl, window: &dyn WindowCtl) -> Res
         .args(plan.argv.iter().skip(1))
         .current_dir(cwd)
         .envs(&plan.env)
-        .stdin(Stdio::null())
+        .stdin(running.stdin().map_err(|e| fail(logs, e))?)
         .stdout(output)
         .stderr(errors)
         .status()

@@ -1,9 +1,10 @@
-//! Dependencies and updates. A downloaded package waits in `<mods>/.download`
+//! Dependencies and updates. A downloaded package waits in a folder of its own beside the library
 //! until it is checked; a preset changes only after its save is backed up.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gtcore::archive::{Limits, validate_entry_name};
 use gtcore::areas::{self, AREAS};
@@ -11,7 +12,7 @@ use gtcore::job::{E_CANCELLED, Job};
 use gtcore::launch::{
     BUILTIN_MODS, E_PROFILE_LOCKED, Library, ModPin, ProfileConfig, VANILLA_ID, select,
 };
-use gtcore::manifest::is_valid_mod_id;
+use gtcore::manifest::{compare_versions, is_release_version, is_valid_mod_id};
 use gtcore::package::unpack_file_with_limits;
 use gtcore::resolver::{Clash, find_clashes};
 use gtcore::saves::{BACKUPS_KEPT, backup_save};
@@ -22,8 +23,8 @@ use gtcore::{
 
 use crate::integrity::installed_sha;
 use crate::source::{
-    E_CHECKSUM, E_MOD_UNAVAILABLE, E_SOURCE, E_SOURCE_OFFLINE, E_SOURCE_TIMEOUT, HttpSource,
-    MAX_PACKAGE_BYTES, ModSource, PLAY_UPDATE_DEADLINE, RemoteVersion,
+    E_CHECKSUM, E_MOD_UNAVAILABLE, E_SOURCE, E_SOURCE_TIMEOUT, HttpSource, MAX_PACKAGE_BYTES,
+    ModSource, PLAY_UPDATE_DEADLINE, RemoteVersion, interrupted,
 };
 use crate::state::{LauncherState, PermissionBook, PermissionPrompt};
 
@@ -48,22 +49,13 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
     Err(CoreError::new(E_MANIFEST_FIELD, format!("invalid mod id '{id}'")))
 }
 
-/// A version that is one folder name on every system: lower case (Windows does
-/// not tell the two apart) and not ending like a checksum file.
-pub(crate) fn is_version(version: &str) -> bool {
-    version.len() <= 64
-        && !version.bytes().any(|b| b.is_ascii_uppercase())
-        && !version.ends_with(".sha256")
-        && semver::Version::parse(version).is_ok()
-}
-
 pub(crate) fn is_sha256(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// What a source says about mod `id`, before any of it names a file.
 pub(crate) fn check_remote(v: &RemoteVersion, id: &str) -> Result<()> {
-    if v.id == id && is_version(&v.version) && is_sha256(&v.sha256) && v.size <= MAX_PACKAGE_BYTES {
+    if v.id == id && is_release_version(&v.version) && is_sha256(&v.sha256) && v.size <= MAX_PACKAGE_BYTES {
         return Ok(());
     }
     Err(CoreError::new(E_SOURCE, format!("the mod server's description of '{id}' is not accepted"))
@@ -74,8 +66,8 @@ pub(crate) fn check_remote(v: &RemoteVersion, id: &str) -> Result<()> {
 /// removes what was not installed.
 pub(crate) struct Staging {
     dir: PathBuf,
-    /// Downloads of updates that were not taken, so that they are not fetched
-    /// again before every Play.
+    /// `<id>.gtmod`, a download that was not taken, and `<id>@<sha256>.part`, one that broke off: one of each for a
+    /// mod, so that they are not fetched again before every Play.
     kept: PathBuf,
     mods: Vec<(RemoteVersion, Manifest)>,
     /// How much may still be unpacked.
@@ -83,12 +75,21 @@ pub(crate) struct Staging {
 }
 
 impl Staging {
-    pub(crate) fn new(state: &LauncherState) -> Result<Self> {
-        let dir = state.paths.mods_dir.join(".download");
-        // Left over by a run that was killed.
+    pub(crate) fn new(mods_dir: &Path) -> Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // Two may run at once, as the launcher is not held while an update downloads. Any other run's folder was
+        // left by a launcher that was killed: only one works on this data at a time.
+        let ours = format!(".download-{}-", std::process::id());
+        for entry in fs::read_dir(mods_dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(".download") && !name.starts_with(&ours) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+        let dir = mods_dir.join(format!("{ours}{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
-        let kept = state.paths.mods_dir.join(".kept");
+        let kept = mods_dir.join(".kept");
         Ok(Self { dir, kept, mods: Vec::new(), left: MAX_UNPACKED_BYTES })
     }
 
@@ -105,10 +106,22 @@ impl Staging {
         let _ = fs::remove_file(&package);
         let _ = fs::remove_dir_all(&unpacked);
         let kept = self.kept.join(format!("{id}.gtmod"));
-        if !(fs::metadata(&kept).is_ok_and(|m| m.len() == v.size) && fs::copy(&kept, &package).is_ok()) {
-            src.fetch(v, &package)?;
-        } else if sha256_file(&package).map_or(true, |sha| sha != v.sha256) {
-            src.fetch(v, &package)?;
+        let here = fs::metadata(&kept).is_ok_and(|m| m.len() == v.size)
+            && fs::copy(&kept, &package).is_ok()
+            && sha256_file(&package).is_ok_and(|sha| sha == v.sha256);
+        if !here {
+            let part = package.with_extension("part");
+            let kept_part = self.kept.join(format!("{id}@{}.part", v.sha256));
+            // Taken away, so that no other download writes to it.
+            let _ = fs::rename(&kept_part, &part);
+            if let Err(e) = src.fetch(v, &package) {
+                if interrupted(&e) && part.is_file() && fs::create_dir_all(&self.kept).is_ok() {
+                    self.forget_parts(id);
+                    let _ = fs::rename(&part, &kept_part);
+                }
+                return Err(e);
+            }
+            self.forget_parts(id);
         }
         let size = fs::metadata(&package).map_err(|e| io_err(&package, e))?.len();
         // The size is compared first: a file of the wrong size is never read.
@@ -149,6 +162,32 @@ impl Staging {
         Ok(manifest)
     }
 
+    /// Remove what earlier downloads of `id` left unfinished.
+    fn forget_parts(&self, id: &str) {
+        for entry in fs::read_dir(&self.kept).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().split_once('@').is_some_and(|(mod_id, _)| mod_id == id) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// Keep the package of download `number` for later. Only a shortcut: losing it costs another download.
+    fn keep(&self, number: usize) {
+        if fs::create_dir_all(&self.kept).is_ok() {
+            let kept = self.kept.join(format!("{}.gtmod", self.mods[number].0.id));
+            let _ = fs::rename(self.dir.join(format!("{number}.gtmod")), kept);
+        }
+    }
+
+    /// Passes `result` on. When the server stopped answering on the way, what has arrived is kept: the player asks
+    /// again, and the server need not send it twice.
+    pub(crate) fn or_keep<T>(&self, result: Result<T>) -> Result<T> {
+        if result.as_ref().is_err_and(interrupted) {
+            (0..self.mods.len()).for_each(|number| self.keep(number));
+        }
+        result
+    }
+
     /// The package checksum of a manifest that `fetch` returned.
     fn sha_of(&self, manifest: &Manifest) -> Option<&str> {
         self.mods.iter().find(|(_, m)| m.root == manifest.root).map(|(v, _)| v.sha256.as_str())
@@ -163,14 +202,12 @@ impl Staging {
     ) -> Result<Vec<RemoteVersion>> {
         let mut installed = Vec::new();
         for (number, (v, manifest)) in self.mods.iter().enumerate() {
-            let kept = self.kept.join(format!("{}.gtmod", v.id));
             if take.iter().any(|m| m.root == manifest.root) {
                 state.add_to_library(&self.dir.join(number.to_string()), v)?;
-                let _ = fs::remove_file(kept);
+                let _ = fs::remove_file(self.kept.join(format!("{}.gtmod", v.id)));
                 installed.push(v.clone());
-            } else if fs::create_dir_all(&self.kept).is_ok() {
-                // Only a shortcut: losing it costs another download.
-                let _ = fs::rename(self.dir.join(format!("{number}.gtmod")), kept);
+            } else {
+                self.keep(number);
             }
         }
         state.refresh_mods();
@@ -249,16 +286,14 @@ impl Walk<'_> {
 
 fn closure(
     src: &dyn ModSource,
-    state: &LauncherState,
+    (library, grants): (&Library, &PermissionBook),
     enabled: &[String],
     staging: &mut Staging,
     root: &RemoteVersion,
 ) -> Result<Vec<Manifest>> {
-    let (library, grants) = (&state.library, &state.grants);
-    let mut walk = Walk { src, library, grants, enabled, staging, chain: Vec::new(), order: Vec::new() };
-    let root = walk.get(root)?;
-    walk.visit(root)?;
-    Ok(walk.order)
+    let mut walk = Walk { src, library, grants, enabled, staging: &mut *staging, chain: Vec::new(), order: Vec::new() };
+    let done = walk.get(root).and_then(|root| walk.visit(root)).map(|()| walk.order);
+    staging.or_keep(done)
 }
 
 pub fn changeable(profile: &ProfileConfig) -> Result<()> {
@@ -316,12 +351,21 @@ pub fn plan_add(src: &dyn ModSource, state: &mut LauncherState, id: &str) -> Res
     let Some((_, staging, order)) = prepare_add(src, state, id)? else {
         return Ok(Vec::new());
     };
-    let coming = order
-        .iter()
-        .map(|m| Coming { id: m.id.clone(), name: m.name.clone(), version: m.version.clone(), areas: areas_of([m].into_iter()) })
-        .collect();
+    let coming = order.iter().map(coming).collect();
     staging.commit(state, &[])?;
     Ok(coming)
+}
+
+/// The mod in the package file, and what it changes. Nothing is installed.
+pub fn plan_file(state: &LauncherState, package: &Path) -> Result<Coming> {
+    let staging = Staging::new(&state.paths.mods_dir)?;
+    let dir = staging.dir.join("file");
+    gtcore::package::unpack_file(package, &dir)?;
+    Ok(coming(&Manifest::load(&dir)?))
+}
+
+fn coming(m: &Manifest) -> Coming {
+    Coming { id: m.id.clone(), name: m.name.clone(), version: m.version.clone(), areas: areas_of([m].into_iter()) }
 }
 
 /// The downloads and load order of adding `id` to the active preset, checked; `None` when it has the mod.
@@ -340,8 +384,8 @@ fn prepare_add(
         return Err(CoreError::new(E_MOD_UNAVAILABLE, format!("the mod server has no mod '{id}'")).with_mod(id));
     };
     check_remote(&latest, id)?;
-    let mut staging = Staging::new(state)?;
-    let order = closure(src, state, &profile.enabled, &mut staging, &latest)?;
+    let mut staging = Staging::new(&state.paths.mods_dir)?;
+    let order = closure(src, (&state.library, &state.grants), &profile.enabled, &mut staging, &latest)?;
     if profile.enabled.len() + order.len() > MAX_MODS {
         return Err(CoreError::new(E_SOURCE, format!("a preset holds at most {MAX_MODS} mods")));
     }
@@ -385,12 +429,9 @@ pub fn add_with_dependencies(
         .collect())
 }
 
-/// The update that comes before a game, from the server at `url`. It gives up after
-/// `PLAY_UPDATE_DEADLINE`; the caller starts the game whatever the answer.
+/// The update that comes before a game, from the server at `url`; the caller starts the game whatever the answer.
 pub fn update_before_play(url: &str, state: &mut LauncherState) -> Result<UpdateReport> {
-    let server = HttpSource::new(url, Job::default())?.deadline(PLAY_UPDATE_DEADLINE);
-    let preset = state.active_profile.clone();
-    update_preset(Some(&server), state, &preset)
+    UpdateCheck::new(state, &state.active_profile)?.download_before_play(url)?.install(state, &[])
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -504,10 +545,105 @@ pub fn update_preset_accepting(
     preset: &str,
     accepted: &[(String, String)],
 ) -> Result<UpdateReport> {
-    let mut pulled = Vec::new();
-    let mut report = take_updates(src, state, preset, accepted, &mut pulled)?;
-    report.pulled = switch_off(state, preset, &pulled)?;
-    Ok(report)
+    let check = UpdateCheck::new(state, preset)?;
+    let Some(src) = src else {
+        return Ok(UpdateReport { offline: !check.profile.enabled.is_empty(), ..UpdateReport::default() });
+    };
+    check.download(src)?.install(state, accepted)
+}
+
+/// What an update needs to know of the launcher. It is read while the launcher is held; [`Self::download`] then
+/// waits for the server without it, and [`Downloaded::install`] takes it again. No file stays open in between.
+pub struct UpdateCheck {
+    profile: ProfileConfig,
+    library: Library,
+    grants: PermissionBook,
+    mods_dir: PathBuf,
+}
+
+/// The updates of a preset, checked and waiting beside the library.
+pub struct Downloaded {
+    check: UpdateCheck,
+    current: Vec<Manifest>,
+    staging: Staging,
+    updates: Vec<Update>,
+    /// The installed versions the server took back.
+    pulled: Vec<(String, String)>,
+    report: UpdateReport,
+}
+
+impl UpdateCheck {
+    pub fn new(state: &LauncherState, preset: &str) -> Result<Self> {
+        Ok(Self {
+            profile: state.store.load(preset)?,
+            library: Library { mods: state.library.mods.clone(), errors: Vec::new() },
+            grants: state.grants.clone(),
+            mods_dir: state.paths.mods_dir.clone(),
+        })
+    }
+
+    /// [`Self::download`] from the server at `url`, for at most `PLAY_UPDATE_DEADLINE`.
+    pub fn download_before_play(self, url: &str) -> Result<Downloaded> {
+        self.download(&HttpSource::new(url, Job::default())?.deadline(PLAY_UPDATE_DEADLINE))
+    }
+
+    /// Asks about every mod first, so that a pull is heard however long the updates take, and then gets the updates,
+    /// the smallest first. When the server stops answering, what has arrived until then is used.
+    pub fn download(self, src: &dyn ModSource) -> Result<Downloaded> {
+        let current = select(&self.profile, &self.library)?;
+        let mut staging = Staging::new(&self.mods_dir)?;
+        let (mut report, mut pulled) = (UpdateReport::default(), Vec::new());
+        let mut wanted = Vec::new();
+        for (at, old) in current.iter().enumerate().filter(|(_, old)| installed_sha(old).is_some()) {
+            let found = src.listing(&old.id).and_then(|(latest, gone)| {
+                if gone.contains(&old.version) {
+                    pulled.push((old.id.clone(), old.version.clone()));
+                }
+                latest.map_or(Ok(None), |v| check_remote(&v, &old.id).map(|()| Some(v)))
+            });
+            match found {
+                Ok(Some(v)) if compare_versions(&v.version, &old.version).is_gt() => wanted.push((at, v)),
+                Ok(_) => {}
+                Err(e) => {
+                    if note(&mut report, &old.id, e)? {
+                        wanted.clear();
+                        break;
+                    }
+                }
+            }
+        }
+        wanted.sort_by_key(|(_, v)| v.size);
+        // Each with where its mod stands in the preset.
+        let mut updates: Vec<(usize, Update)> = Vec::new();
+        for (at, v) in wanted {
+            match closure(src, (&self.library, &self.grants), &self.profile.enabled, &mut staging, &v) {
+                Ok(set) => updates.push((at, (v.id, set))),
+                Err(e) => {
+                    if note(&mut report, &v.id, e)? {
+                        break;
+                    }
+                }
+            }
+        }
+        updates.sort_by_key(|(at, _)| *at);
+        let updates = updates.into_iter().map(|(_, update)| update).collect();
+        Ok(Downloaded { check: self, current, staging, updates, pulled, report })
+    }
+}
+
+/// Notes in `report` why mod `id` has no update, and says whether the server has to be left alone now.
+fn note(report: &mut UpdateReport, id: &str, e: CoreError) -> Result<bool> {
+    if e.code == E_CANCELLED {
+        return Err(e);
+    }
+    let stop = interrupted(&e);
+    if stop {
+        report.offline = true;
+        report.timed_out = e.code == E_SOURCE_TIMEOUT;
+    } else {
+        report.failed.push((id.to_string(), e));
+    }
+    Ok(stop)
 }
 
 /// Turns off the mods of `preset` that still run a pulled version, and those that need them.
@@ -534,124 +670,98 @@ fn switch_off(state: &mut LauncherState, preset: &str, pulled: &[(String, String
     Ok(off)
 }
 
-/// The updating part of `update_preset`; `pulled` gets the installed versions the server took back.
-fn take_updates(
-    src: Option<&dyn ModSource>,
-    state: &mut LauncherState,
-    preset: &str,
-    accepted: &[(String, String)],
-    pulled: &mut Vec<(String, String)>,
-) -> Result<UpdateReport> {
-    let mut report = UpdateReport::default();
-    let profile = state.store.load(preset)?;
-    if profile.enabled.is_empty() {
-        return Ok(report);
+impl Downloaded {
+    /// Takes the updates into the library and the preset. When the player has changed one of the two since, the
+    /// downloads are only kept for the next time; what the server took back is switched off all the same.
+    pub fn install(self, state: &mut LauncherState, accepted: &[(String, String)]) -> Result<UpdateReport> {
+        let (preset, pulled) = (self.check.profile.id.clone(), self.pulled.clone());
+        let now = state.store.load(&preset)?;
+        let same = now == self.check.profile
+            && state.paths.mods_dir == self.check.mods_dir
+            && select(&now, &state.library).is_ok_and(|mods| mods == self.current);
+        let mut report = if same {
+            self.take(state, &preset, accepted)?
+        } else {
+            self.staging.commit(state, &[])?;
+            self.report
+        };
+        report.pulled = switch_off(state, &preset, &pulled)?;
+        Ok(report)
     }
-    let Some(src) = src else {
-        report.offline = true;
-        return Ok(report);
-    };
-    let mut current = select(&profile, &state.library)?;
-    let mut staging = Staging::new(state)?;
-    // For each mod with a newer version: it and what it newly needs.
-    let mut updates = Vec::new();
-    for old in &current {
-        if installed_sha(old).is_none() {
-            continue;
+
+    fn take(self, state: &mut LauncherState, preset: &str, accepted: &[(String, String)]) -> Result<UpdateReport> {
+        let Self { mut current, staging, mut updates, mut report, .. } = self;
+        if updates.is_empty() {
+            return Ok(report);
         }
-        let found = src.listing(&old.id).and_then(|(latest, gone)| {
-            if gone.contains(&old.version) {
-                pulled.push((old.id.clone(), old.version.clone()));
+        let mut ask = None;
+        updates.retain(|(_, set)| {
+            let mut approved = true;
+            for m in set {
+                let sha = staging.sha_of(m).map(str::to_string).or_else(|| installed_sha(m));
+                if state.grants.granted_build(&m.id, m, sha.as_deref()) {
+                    continue;
+                }
+                approved = false;
+                if ask.is_none() && !state.grants.denied_build(&m.id, m, sha.as_deref()) {
+                    ask = Some(PermissionPrompt::for_build(m, sha.clone()));
+                }
+                report.held.push(PermissionPrompt::for_build(m, sha));
             }
-            let Some(latest) = latest else { return Ok(None) };
-            check_remote(&latest, &old.id)?;
-            if semver::Version::parse(&latest.version).ok() <= semver::Version::parse(&old.version).ok() {
-                return Ok(None);
-            }
-            closure(src, state, &profile.enabled, &mut staging, &latest).map(Some)
+            approved
         });
-        match found {
-            Ok(Some(set)) => updates.push((old.id.clone(), set)),
-            Ok(None) => {}
-            Err(e) if e.code == E_SOURCE_OFFLINE || e.code == E_SOURCE_TIMEOUT => {
-                let timed_out = e.code == E_SOURCE_TIMEOUT;
-                report = UpdateReport { offline: true, timed_out, ..UpdateReport::default() };
-                return Ok(report);
-            }
-            Err(e) if e.code == E_CANCELLED => return Err(e),
-            Err(e) => report.failed.push((old.id.clone(), e)),
+        if ask.is_some() {
+            report.ask.clone_from(&ask);
+            state.pending_prompt = ask;
         }
-    }
-    if updates.is_empty() {
-        return Ok(report);
-    }
-    let mut ask = None;
-    updates.retain(|(_, set)| {
-        let mut approved = true;
-        for m in set {
-            let sha = staging.sha_of(m).map(str::to_string).or_else(|| installed_sha(m));
-            if state.grants.granted_build(&m.id, m, sha.as_deref()) {
-                continue;
-            }
-            approved = false;
-            if ask.is_none() && !state.grants.denied_build(&m.id, m, sha.as_deref()) {
-                ask = Some(PermissionPrompt::for_build(m, sha.clone()));
-            }
-            report.held.push(PermissionPrompt::for_build(m, sha));
+        let (mut taken, mut refused) = fitting(&current, updates);
+        // An update that does more than the player has had until now waits until they have been told. Only one that
+        // could be taken is asked about.
+        report.widened = taken.iter().filter_map(|(id, set)| widening(&current, id, set, accepted)).collect();
+        if !report.widened.is_empty() {
+            taken.retain(|(id, _)| report.widened.iter().all(|w| w.id != *id));
+            // What is left may have fitted only together with one that waits.
+            let (still, more) = fitting(&current, taken);
+            taken = still;
+            refused.extend(more);
         }
-        approved
-    });
-    if ask.is_some() {
-        report.ask.clone_from(&ask);
-        state.pending_prompt = ask;
-    }
-    let (mut taken, mut refused) = fitting(&current, updates);
-    // An update that does more than the player has had until now waits until they have been told. Only one that
-    // could be taken is asked about.
-    report.widened = taken.iter().filter_map(|(id, set)| widening(&current, id, set, accepted)).collect();
-    if !report.widened.is_empty() {
-        taken.retain(|(id, _)| report.widened.iter().all(|w| w.id != *id));
-        // What is left may have fitted only together with one that waits.
-        let (still, more) = fitting(&current, taken);
-        taken = still;
-        refused.extend(more);
-    }
-    for (id, why) in refused {
-        match why {
-            Obstacle::Clash(clash) => report.kept_old.push((id, clash)),
-            Obstacle::Error(e) => report.failed.push((id, e)),
+        for (id, why) in refused {
+            match why {
+                Obstacle::Clash(clash) => report.kept_old.push((id, clash)),
+                Obstacle::Error(e) => report.failed.push((id, e)),
+            }
         }
+        let mut changed = Vec::new();
+        for (id, set) in taken {
+            current = replaced(&current, &set);
+            changed.extend(set);
+            report.updated.push(id);
+        }
+        // No backup, no update.
+        if !changed.is_empty()
+            && let Err(e) = backup(state, preset)
+        {
+            report.failed.extend(report.updated.drain(..).map(|id| (id, e.clone())));
+            changed.clear();
+        }
+        if changed.is_empty() {
+            // Nothing enters the library; the downloads are kept for later.
+            staging.commit(state, &[])?;
+            return Ok(report);
+        }
+        freeze_pins(state)?;
+        staging.commit(state, &changed)?;
+        let mut profile = state.store.load(preset)?;
+        for m in &changed {
+            let installed = state.library.get(&m.id, Some(&m.version)).ok_or_else(|| {
+                CoreError::new(crate::state::E_INSTALL_IO, format!("'{}' did not install", m.id))
+            })?;
+            profile.enable(&m.id);
+            profile.pins.insert(m.id.clone(), pin_of(installed));
+        }
+        state.store.save(&profile)?;
+        Ok(report)
     }
-    let mut changed = Vec::new();
-    for (id, set) in taken {
-        current = replaced(&current, &set);
-        changed.extend(set);
-        report.updated.push(id);
-    }
-    // No backup, no update.
-    if !changed.is_empty()
-        && let Err(e) = backup(state, preset)
-    {
-        report.failed.extend(report.updated.drain(..).map(|id| (id, e.clone())));
-        changed.clear();
-    }
-    if changed.is_empty() {
-        // Nothing enters the library; the downloads are kept for later.
-        staging.commit(state, &[])?;
-        return Ok(report);
-    }
-    freeze_pins(state)?;
-    staging.commit(state, &changed)?;
-    let mut profile = state.store.load(preset)?;
-    for m in &changed {
-        let installed = state.library.get(&m.id, Some(&m.version)).ok_or_else(|| {
-            CoreError::new(crate::state::E_INSTALL_IO, format!("'{}' did not install", m.id))
-        })?;
-        profile.enable(&m.id);
-        profile.pins.insert(m.id.clone(), pin_of(installed));
-    }
-    state.store.save(&profile)?;
-    Ok(report)
 }
 
 #[cfg(test)]
@@ -700,6 +810,7 @@ mod tests {
                     version: "1.0.0".into(),
                     sha256: sha256_hex(&bytes),
                     size: bytes.len() as u64,
+                    ..Default::default()
                 }
             })
             .collect();

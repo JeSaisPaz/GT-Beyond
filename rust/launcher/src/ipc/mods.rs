@@ -166,6 +166,8 @@ pub struct PresetCard {
     /// Vanilla: cannot be changed or deleted.
     pub locked: bool,
     pub mods: usize,
+    /// Its file cannot be read; `name` is its folder's.
+    pub broken: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -178,7 +180,20 @@ pub fn presets(state: &LauncherState) -> Presets {
     let presets = state
         .list_profiles()
         .into_iter()
-        .map(|p| PresetCard { locked: p.id == VANILLA_ID, mods: p.enabled.len(), id: p.id, name: p.name })
+        .map(|p| PresetCard {
+            locked: p.id == VANILLA_ID,
+            mods: p.enabled.len(),
+            id: p.id,
+            name: p.name,
+            broken: false,
+        })
+        .chain(state.broken_presets().into_iter().map(|id| PresetCard {
+            name: id.clone(),
+            id,
+            locked: false,
+            mods: 0,
+            broken: true,
+        }))
         .collect();
     Presets { active: state.active_profile.clone(), presets }
 }
@@ -217,6 +232,10 @@ pub fn new_preset(state: &mut LauncherState, name: &str, copy_from: Option<&str>
 #[derive(Debug, Serialize)]
 pub struct SharedCard {
     pub id: String,
+    /// The id again when nobody says it.
+    pub name: String,
+    /// What it changes; empty when nobody says it.
+    pub areas: Vec<String>,
     pub version: String,
     /// Has to be downloaded.
     pub download: bool,
@@ -229,11 +248,22 @@ pub fn preview(state: &LauncherState, src: &dyn ModSource, code: &str) -> Result
     Ok(plan
         .mods
         .iter()
-        .map(|m| SharedCard {
-            id: m.id.clone(),
-            version: m.version.clone(),
-            download: plan.install.iter().any(|v| v.id == m.id),
-            available: !plan.unavailable.contains(m),
+        .map(|m| {
+            let coming = plan.install.iter().find(|v| v.id == m.id);
+            let here = state.library.get(&m.id, Some(&m.version));
+            let name = coming.map(|v| v.name.clone()).or_else(|| here.map(|m| m.name.clone()));
+            SharedCard {
+                id: m.id.clone(),
+                name: name.filter(|name| !name.is_empty()).unwrap_or_else(|| m.id.clone()),
+                areas: match (coming, here) {
+                    (Some(v), _) => v.areas.clone(),
+                    (None, Some(m)) => gtcore::areas::of_dir(Path::new(&m.root)),
+                    (None, None) => Vec::new(),
+                },
+                version: m.version.clone(),
+                download: coming.is_some(),
+                available: !plan.unavailable.contains(m),
+            }
         })
         .collect())
 }
@@ -444,7 +474,8 @@ pub fn serve_icon(context: UriSchemeContext<'_, Wry>, request: Request<Vec<u8>>,
 #[cfg(test)]
 mod tests {
     use launcher::setup::SETUP_SCHEMA;
-    use launcher::share::E_SHARE_CODE;
+    use launcher::share::{E_SHARE_CODE, encode_share};
+    use launcher::source::RemoteVersion;
     use launcher::state::LauncherPaths;
 
     use super::*;
@@ -475,6 +506,60 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    /// One mod, as the server tells of it.
+    struct One(RemoteVersion, PathBuf);
+
+    impl ModSource for One {
+        fn latest(&self, id: &str) -> Result<Option<RemoteVersion>> {
+            Ok((id == self.0.id).then(|| self.0.clone()))
+        }
+        fn exact(&self, id: &str, _: &str) -> Result<Option<RemoteVersion>> {
+            self.latest(id)
+        }
+        fn fetch(&self, _: &RemoteVersion, to: &Path) -> Result<()> {
+            fs::copy(&self.1, to).map(drop).map_err(|e| CoreError::new("E_TEST", e.to_string()))
+        }
+    }
+
+    /// A code names versions and checksums only: the player reads who the mods are and what they change.
+    #[test]
+    fn a_share_code_says_the_names_and_the_areas_of_its_mods() {
+        let root = temp_root("code-names");
+        let dir = write_mod(&root, "racer", "");
+        let call = "gtts:physics::setPhysics";
+        fs::create_dir_all(dir.join("build/adc")).unwrap();
+        fs::write(dir.join("build/adc/x.adc"), format!("ADCH012\0\x01{}{call}", call.len() as u8 as char)).unwrap();
+        let package = root.join("racer.gtmod");
+        gtcore::package::pack_dir(&dir, &package).unwrap();
+        let server = One(
+            RemoteVersion {
+                id: "racer".into(),
+                version: "1.0.0".into(),
+                sha256: gtcore::sha256_file(&package).unwrap(),
+                size: fs::metadata(&package).unwrap().len(),
+                name: "The racer".into(),
+                areas: vec!["physics".into()],
+            },
+            package,
+        );
+        let mut state = open(&root);
+        new_preset(&mut state, "p", None).unwrap();
+        launcher::update::add_with_dependencies(&server, &mut state, "racer").unwrap();
+        let code = encode_share(&state.active_profile_config().unwrap(), &state.library).unwrap();
+
+        let told = |state: &LauncherState| {
+            let card = preview(state, &server, &code).unwrap().remove(0);
+            (card.name, card.areas, card.download)
+        };
+        let expected = |download| ("The racer".to_string(), vec!["physics".to_string()], download);
+        assert_eq!(told(&state), expected(false));
+        let other = temp_root("code-names-other");
+        assert_eq!(told(&open(&other)), expected(true));
+        for root in [root, other] {
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

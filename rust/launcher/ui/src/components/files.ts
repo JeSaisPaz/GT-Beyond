@@ -45,6 +45,7 @@ export function pickFile({ lang, title, start, folders = false, mods = false, pa
   const heading = element("h2");
   heading.dataset.i18n = title;
   heading.textContent = t(lang, title);
+  dialog.setAttribute("aria-label", heading.textContent);
   const where = element("p", "files-path");
   header.append(heading, where);
   const list = element("div", "files-list");
@@ -74,14 +75,19 @@ export function pickFile({ lang, title, start, folders = false, mods = false, pa
     dialog.close();
   }
 
+  /** The newest folder asked for; a slower answer to an older one is dropped. */
+  let asked = 0;
+
   async function show(path: string, focusPath?: string): Promise<void> {
+    const request = ++asked;
     let listing: Listing;
     try {
       listing = await listDir(path, pack, mods);
     } catch (error) {
-      problem.textContent = errorProblem(lang, error);
+      if (request === asked) problem.textContent = errorProblem(lang, error);
       return;
     }
+    if (request !== asked) return;
     const entries = folders ? listing.entries.filter((e) => e.kind !== "file") : listing.entries;
     problem.textContent = "";
     folder = listing.path;

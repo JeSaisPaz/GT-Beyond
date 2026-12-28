@@ -2,7 +2,7 @@
 // and sending your own. Everything the server says reaches the page as text only.
 
 import { areaWords } from "../components/areas.js";
-import { ask, askPermission, askWider, busy, confirmInstall, offerUpdate, problem } from "../components/ask.js";
+import { ask, askPermission, askWider, busy, confirmInstall, offerUpdate, problem, reason } from "../components/ask.js";
 import { pickFile } from "../components/files.js";
 import { hints } from "../components/hints.js";
 import { askText } from "../components/keyboard.js";
@@ -15,6 +15,7 @@ import {
   workshopAccount,
   workshopIcon,
   workshopInstall,
+  workshopFilePlan,
   workshopInstallFile,
   workshopMine,
   workshopMod,
@@ -44,7 +45,7 @@ let query = "";
 let found: WorkshopPage = { mods: [], page: 1, per_page: 20, total: 0 };
 /** The mod whose page is open. */
 let open: RemoteCard | null = null;
-/** The newest request for the list; answers to older ones are dropped. */
+/** The newest request for the list, a mod's page or the Publish tab; answers to older ones are dropped. */
 let asked = 0;
 /** Pictures already fetched, by id and version; null for a mod without one. */
 const pictures = new Map<string, Promise<string | null>>();
@@ -110,6 +111,12 @@ function badges(mod: RemoteCard): HTMLElement {
 const stateOf = (mod: RemoteCard): string =>
   mod.update ? t(lang, "workshop.update.waiting") : mod.installed ? t(lang, "workshop.installed") : "";
 
+/** Whose mod it says it is, and who sent it. */
+const byline = (mod: RemoteCard): string =>
+  mod.publisher
+    ? t(lang, "workshop.byPublisher", { author: mod.author, publisher: mod.publisher })
+    : t(lang, "workshop.by", { author: mod.author });
+
 function card(mod: RemoteCard): HTMLButtonElement {
   const card = element("button", "card card-grid");
   card.type = "button";
@@ -119,7 +126,7 @@ function card(mod: RemoteCard): HTMLButtonElement {
   card.append(
     picture(mod),
     element("span", "card-name", mod.name),
-    element("span", "card-version", t(lang, "workshop.by", { author: mod.author })),
+    element("span", "card-version", byline(mod)),
     badges(mod),
     element("span", "card-switch", stateOf(mod)),
   );
@@ -182,7 +189,7 @@ function drawMod(mod: RemoteCard): void {
   const version = mod.installed && mod.installed !== mod.latest_version ? "workshop.version.have" : "workshop.version";
   text.append(
     element("h2", "", mod.name),
-    element("p", "", t(lang, "workshop.by", { author: mod.author })),
+    element("p", "", byline(mod)),
     element("p", "", t(lang, version, { version: mod.latest_version, installed: mod.installed ?? "" })),
     element("p", "", mod.summary),
   );
@@ -205,15 +212,17 @@ function drawMod(mod: RemoteCard): void {
 }
 
 async function showMod(id: string): Promise<void> {
+  const request = ++asked;
   try {
     say("");
     const mod = await workshopMod(id);
+    if (request !== asked) return;
     open = mod;
     note("");
     show("page");
     drawMod(mod);
   } catch (error) {
-    say(problem(lang, error));
+    if (request === asked) say(problem(lang, error));
   }
 }
 
@@ -241,7 +250,9 @@ async function intoPreset(work: () => Promise<void>): Promise<void> {
 
 async function refused(error: unknown): Promise<void> {
   say(problem(lang, error));
-  await offerUpdate(lang, error);
+  if (await offerUpdate(lang, error)) return;
+  const why = reason(error);
+  if (why) await ask(lang, problem(lang, error), [why], [{ value: true, key: "close" }]);
 }
 
 /**
@@ -270,11 +281,11 @@ function install(mod: RemoteCard): Promise<void> {
   });
 }
 
-/** The open page, read again after the preset changed; the message stays. */
+/** The open page, or the list, read again after the preset changed; the message stays. */
 async function showAgain(): Promise<void> {
-  if (!open) return;
   const message = find("[data-status]").textContent ?? "";
-  await showMod(open.id);
+  if (open) await showMod(open.id);
+  else if (tab === "browse") await browse();
   say(message);
 }
 
@@ -313,7 +324,8 @@ async function fromFile(): Promise<void> {
   const file = await pickFile({ lang, title: "workshop.file.title", start: "", mods: true });
   if (!file) return;
   await intoPreset(async () => {
-    const mod = await busy(lang, workshopInstallFile(file.path));
+    if (!(await confirmInstall(lang, await busy(lang, workshopFilePlan(file.path), [], false)))) return;
+    const mod = await busy(lang, workshopInstallFile(file.path), [], false);
     for (;;) {
       const { also, prompt } = await setEnabled(mod.id, true);
       if (!prompt) {
@@ -356,7 +368,7 @@ function submission(sent: Submission): HTMLButtonElement {
 async function publishing(): Promise<void> {
   tab = "publish";
   open = null;
-  asked++;
+  const request = ++asked;
   show("send");
   note("");
   say("");
@@ -366,15 +378,18 @@ async function publishing(): Promise<void> {
   signIn.hidden = folder.hidden = list.hidden = true;
   try {
     const login = await workshopAccount();
+    if (request !== asked) return;
     find("[data-account]").textContent = login === null ? "" : t(lang, "workshop.signed", { name: login });
     signIn.hidden = login !== null;
     folder.hidden = login === null;
     (login === null ? signIn : folder).focus();
     if (login === null) return;
     const mine = await workshopMine();
+    if (request !== asked) return;
     list.replaceChildren(...mine.map(submission));
     list.hidden = mine.length === 0;
   } catch (error) {
+    if (request !== asked) return;
     note(problem(lang, error));
     find<HTMLElement>("[data-publish]").focus();
   }
@@ -405,7 +420,7 @@ async function send(): Promise<void> {
     const state = t(lang, `workshop.review.${sent.review_state}`, { reason: sent.review_reason ?? "" });
     say(t(lang, "workshop.sent", { name: `${sent.id} ${sent.version}`, state }));
   } catch (error) {
-    say(problem(lang, error));
+    await refused(error);
   }
 }
 

@@ -1,6 +1,6 @@
 // Presets: which mods are on, in what order, with which save. Choose one, make one, share one.
 
-import { ask, busy, problem } from "../components/ask.js";
+import { ask, busy, confirmInstall, problem } from "../components/ask.js";
 import { hints } from "../components/hints.js";
 import { askText } from "../components/keyboard.js";
 import { loadStrings, localize, t, type Lang } from "../i18n.js";
@@ -37,9 +37,11 @@ function row(preset: PresetCard): HTMLButtonElement {
   button.dataset.id = preset.id;
   button.dataset.key = "presets.title";
   button.setAttribute("aria-pressed", String(preset.id === active));
+  const unreadable = preset.broken ? t(lang, "mods.warn.broken", { other: preset.name }) : "";
+  if (unreadable) button.setAttribute("aria-disabled", "true");
   const texts = [
-    ["preset-name", preset.name],
-    ["preset-mods", t(lang, "presets.mods", { count: String(preset.mods) })],
+    ["preset-name", unreadable || preset.name],
+    ["preset-mods", unreadable ? "" : t(lang, "presets.mods", { count: String(preset.mods) })],
     ["preset-state", preset.id === active ? t(lang, "presets.active") : ""],
   ];
   for (const [name, text] of texts) {
@@ -51,7 +53,7 @@ function row(preset: PresetCard): HTMLButtonElement {
   button.addEventListener("focus", () => {
     selected = preset.id;
   });
-  button.addEventListener("click", () => void attempt(() => selectPreset(preset.id)));
+  button.addEventListener("click", () => (unreadable ? say(unreadable) : void attempt(() => selectPreset(preset.id))));
   return button;
 }
 
@@ -80,7 +82,9 @@ async function attempt(change: () => Promise<unknown>): Promise<void> {
 async function askSave(): Promise<{ from: string | null } | null> {
   return ask(lang, t(lang, "presets.copy"), [], [
     { value: { from: null }, key: "presets.copy.none" },
-    ...presets.map((p) => ({ value: { from: p.id as string | null }, key: "presets.copy", label: p.name })),
+    ...presets
+      .filter((p) => !p.broken)
+      .map((p) => ({ value: { from: p.id as string | null }, key: "presets.copy", label: p.name })),
   ]);
 }
 
@@ -142,7 +146,7 @@ async function paste(): Promise<void> {
       { value: true, key: "code.install" },
       { value: false, key: "close" },
     ]);
-    if (!go) return;
+    if (!go || !(await confirmInstall(lang, mods, t(lang, "code.title")))) return;
     const name = await askText({ lang, title: t(lang, "code.name"), max: 64 });
     if (!name?.trim()) return;
     const save = await askSave();

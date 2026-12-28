@@ -5,6 +5,7 @@
 use std::io::{Read, Write};
 
 use gtcore::launch::{BUILTIN_MODS, E_PROFILE_MOD_MISSING, Library, ModPin, ProfileConfig};
+use gtcore::manifest::is_release_version;
 use gtcore::{CoreError, Result, resolve};
 
 use crate::integrity::installed_sha;
@@ -12,7 +13,6 @@ use crate::source::{E_MOD_UNAVAILABLE, ModSource, RemoteVersion};
 use crate::state::LauncherState;
 use crate::update::{
     MAX_MODS, Staging, backup, changeable, check_id, check_remote, freeze_pins, is_sha256,
-    is_version,
 };
 
 pub const E_SHARE_CODE: &str = "E_SHARE_CODE";
@@ -109,7 +109,7 @@ fn decode(code: &str) -> Result<Vec<SharedMod>> {
             return Err(bad("a line is not 'id version checksum'"));
         };
         check_id(id).map_err(bad)?;
-        if !is_version(version) || !is_sha256(sha256) {
+        if !is_release_version(version) || !is_sha256(sha256) {
             return Err(bad(format!("the version or checksum of '{id}' is wrong")));
         }
         if mods.len() == MAX_MODS || mods.iter().any(|m| m.id == id) {
@@ -181,11 +181,14 @@ pub fn apply_share(plan: &SharePlan, src: &dyn ModSource, state: &mut LauncherSt
     }
     let preset = state.active_profile_config()?;
     changeable(&preset)?;
-    let mut staging = Staging::new(state)?;
+    let mut staging = Staging::new(&state.paths.mods_dir)?;
     let mut manifests = Vec::new();
     for m in &plan.mods {
         let manifest = match plan.install.iter().find(|v| v.id == m.id && v.version == m.version) {
-            Some(v) if v.sha256 == m.sha256 => staging.fetch(src, &m.id, v)?,
+            Some(v) if v.sha256 == m.sha256 => {
+                let fetched = staging.fetch(src, &m.id, v);
+                staging.or_keep(fetched)?
+            }
             _ => state
                 .library
                 .get(&m.id, Some(&m.version))

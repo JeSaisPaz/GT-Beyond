@@ -12,6 +12,8 @@ export function dropdown<T>(field: HTMLElement, choices: Choice<T>[], current: T
   const { promise, resolve } = Promise.withResolvers<T | null>();
   const list = document.createElement("dialog");
   list.className = "dropdown";
+  const named = field.getAttribute("aria-labelledby");
+  if (named) list.setAttribute("aria-labelledby", named);
   let picked: T | null = null;
   const rows = choices.map(({ value, label }) => {
     const row = document.createElement("button");

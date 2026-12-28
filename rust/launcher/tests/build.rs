@@ -92,6 +92,20 @@ fn a_rebuild_starts_only_when_the_build_is_missing_or_old() {
     assert_eq!(current_build(&out, "1.0.0"), None, "a lost executable rebuilds");
 }
 
+/// A virus scanner takes a library, a power cut empties the game: Play would crash for ever.
+#[test]
+fn a_build_with_a_lost_or_cut_file_is_built_again() {
+    let data = data("damaged", "");
+    let out = data.join("build");
+    let command = BuilderCommand::new(FAKE, &data);
+    for damage in [|f: &Path| fs::remove_file(f), |f: &Path| fs::write(f, "")] {
+        ensure_build(&command, &Job::default(), &mut |_| {}).unwrap();
+        assert!(current_build(&out, "1.0.0").is_some());
+        damage(&out.join("game bin/gt_game.bin")).unwrap();
+        assert_eq!(current_build(&out, "1.0.0"), None);
+    }
+}
+
 #[test]
 fn a_build_json_of_another_builder_version_is_not_success() {
     let data = data("stale", "");

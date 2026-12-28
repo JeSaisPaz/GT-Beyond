@@ -61,6 +61,9 @@ Download the file for your system from the Releases page, and compare its checks
 
 If the window stays blank on Linux, start the launcher with `--safe-graphics`.
 
+At each start GT Beyond looks on GitHub for a newer version and offers it on the home screen; nothing is installed
+until you choose "Update now". The setting `GT_BEYOND_NO_UPDATE=1` in the environment switches this off.
+
 ## First start
 
 1. Choose your `.iso`. The launcher checks that it is the right disc and undamaged; if it is not,

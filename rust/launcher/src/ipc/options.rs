@@ -12,7 +12,6 @@ use gtcore::settings::{RendererMode, ScreenMode, Settings};
 use launcher::audio;
 use launcher::cards;
 use launcher::data_move;
-use launcher::lock::{E_SETUP_BUSY, lock_data_dir};
 use launcher::paths;
 use launcher::setup::DiskSpace;
 use launcher::state::LauncherState;
@@ -21,12 +20,11 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use super::cars::Cars;
+use super::play::Playing;
 use super::setup::{Jobs, Launcher, data_dir, emit_progress};
 use super::shell::Shell;
 
 const E_OPEN: &str = "E_OPEN";
-/// The game holds `logs/` while it runs.
-const E_PLAY_BUSY: &str = "E_PLAY_BUSY";
 const E_MOVE_FORCED: &str = "E_MOVE_FORCED";
 
 #[derive(Serialize)]
@@ -288,40 +286,34 @@ pub fn move_target(chosen: String) -> Result<String, CoreError> {
 }
 
 /// Moves the data folder into (or under) `chosen`, then starts the launcher again from there.
-/// Refused while the game runs; `cancel_job` stops it, leaving the old folder as it was.
+/// Refused while the game runs or another GT Beyond is open; `cancel_job` stops it, leaving the old folder as it was.
 #[tauri::command]
-pub async fn move_data(
-    app: AppHandle,
-    launcher: State<'_, Launcher>,
-    jobs: State<'_, Jobs>,
-    chosen: String,
-) -> Result<(), CoreError> {
+pub async fn move_data(app: AppHandle, jobs: State<'_, Jobs>, chosen: String) -> Result<(), CoreError> {
     if paths::forced_data_dir().is_some() {
         return Err(CoreError::new(E_MOVE_FORCED, "the data folder is set from outside"));
     }
     let data = data_dir()?;
     let pointer = paths::pointer().ok_or_else(|| CoreError::new(data_move::E_MOVE_IO, "no home folder"))?;
     let to = data_move::destination(&data, Path::new(&chosen))?;
-    let running = lock_data_dir(&data.join("logs")).map_err(|error| match error.code.as_str() {
-        E_SETUP_BUSY => CoreError::new(E_PLAY_BUSY, "the game is running"),
-        _ => error,
-    })?;
-    // Nothing in the folder may stay open: Windows would not let it be renamed.
-    launcher.close();
-    let cars = app.state::<Cars>();
-    let _not_drawing = cars.pause();
-    cars.close();
-    drop(running);
     let job = Job::with_cancel(jobs.start(), emit_progress(app.clone()));
-    let from = data.clone();
-    let moved = tauri::async_runtime::spawn_blocking(move || {
-        data_move::move_data(&from, &to, &DiskSpace, |to| paths::set_moved_to(&pointer, to), &job)
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // No game may start from this window until the move is done.
+        let playing = handle.state::<Playing>();
+        let _no_game = playing.begin()?;
+        // Nothing in the folder may stay open: Windows would not let it be renamed.
+        let launcher = handle.state::<Launcher>();
+        launcher.close();
+        let cars = handle.state::<Cars>();
+        let _not_drawing = cars.pause();
+        cars.close();
+        let moved = data_move::move_player_data(&data, &to, &pointer, &DiskSpace, &job);
+        if moved.is_err() {
+            launcher.open(&data)?;
+        }
+        moved
     })
     .await
-    .map_err(|e| CoreError::new(data_move::E_MOVE_IO, e.to_string()))?;
-    if let Err(error) = moved {
-        launcher.open(&data)?;
-        return Err(error);
-    }
+    .map_err(|e| CoreError::new(data_move::E_MOVE_IO, e.to_string()))??;
     app.restart();
 }

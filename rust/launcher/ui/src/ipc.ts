@@ -77,6 +77,12 @@ export const checkDisc = (path: string): Promise<DiscCheck> => window.__TAURI__.
 
 export const setupState = (): Promise<SetupState | null> => window.__TAURI__.core.invoke("setup_state");
 
+/**
+ * For data moved to a folder that is not there (`E_DATA_MISSING`): looks again, or starts `anew`. The launcher
+ * starts again, so this settles only when it is still missing.
+ */
+export const reopenData = (anew: boolean): Promise<void> => window.__TAURI__.core.invoke("reopen_data", { anew });
+
 export const copyDisc = (path: string): Promise<void> => window.__TAURI__.core.invoke("copy_disc", { path });
 
 /** Unpacks what the build reads and converts the disc's art, with its texts in `lang`. */
@@ -185,6 +191,19 @@ export const report = (screen: string, key: string, lang: string): Promise<void>
   window.__TAURI__.core.invoke("report", { screen, key, lang });
 
 export const quit = (): Promise<void> => window.__TAURI__.core.invoke("quit");
+
+/** A GT Beyond newer than this one. */
+export interface Newer {
+  version: string;
+  /** The first lines of what is new, in English. */
+  notes: string | null;
+}
+
+/** Null when there is none, or none can be told of now. The look itself is made once a start. */
+export const updateLook = (): Promise<Newer | null> => window.__TAURI__.core.invoke("update_look");
+
+/** Downloads and installs it, then starts it: settles only when that fails. `cancelJob` stops it. */
+export const updateInstall = (): Promise<void> => window.__TAURI__.core.invoke("update_install");
 
 export const hdPackPage = (): Promise<void> => window.__TAURI__.core.invoke("hd_pack_page");
 
@@ -332,6 +351,8 @@ export interface PresetCard {
   name: string;
   locked: boolean;
   mods: number;
+  /** Its file cannot be read: it can be deleted while in use, nothing else. */
+  broken?: boolean;
 }
 
 export interface Presets {
@@ -341,7 +362,10 @@ export interface Presets {
 
 export interface SharedCard {
   id: string;
+  name: string;
   version: string;
+  /** What it changes; empty when nobody can tell. */
+  areas: string[];
   download: boolean;
   available: boolean;
 }
@@ -430,6 +454,8 @@ export interface RemoteCard {
   permissions: string[];
   /** From the server's scan; missing from a server older than the list. */
   areas?: string[] | null;
+  /** Who sent it, by GitHub name; missing from an older server. */
+  publisher?: string | null;
   /** The version the preset runs. */
   installed: string | null;
   update: boolean;
@@ -471,6 +497,9 @@ export const workshopPrompt = (ids: string[]): Promise<PermissionPrompt | null> 
   window.__TAURI__.core.invoke("workshop_prompt", { ids });
 export const workshopInstallFile = (path: string): Promise<Named> =>
   window.__TAURI__.core.invoke("workshop_install_file", { path });
+/** What installing the package file would add to the preset; installs nothing. */
+export const workshopFilePlan = (path: string): Promise<Widening[]> =>
+  window.__TAURI__.core.invoke("workshop_file_plan", { path });
 /** `accept`: the updates that change more which the player said yes to. */
 export const workshopUpdate = (accept: Widening[] = []): Promise<UpdateReport> =>
   window.__TAURI__.core.invoke("workshop_update", { accept: accept.map(({ id, version }) => [id, version]) });

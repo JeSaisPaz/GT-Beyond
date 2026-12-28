@@ -31,6 +31,24 @@ def run(*command, **kwargs):
     subprocess.run(command, check=True, **kwargs)
 
 
+def without_building_folders(env, folders, c_too):
+    """Makes cargo and the C compilers write `name` for each folder of `folders` (folder -> name) in panic
+    messages and __FILE__, so that no download names a folder of the building PC."""
+    spellings = {spelled: name for folder, name in folders.items() if folder
+                 for spelled in (str(Path(folder)), str(Path(folder).resolve()))}
+    # The longest last: the last mapping that fits wins.
+    maps = sorted(spellings.items(), key=lambda item: len(item[0]))
+    rustflags = env.get("CARGO_ENCODED_RUSTFLAGS", "").split("\x1f") if "CARGO_ENCODED_RUSTFLAGS" in env \
+        else env.get("RUSTFLAGS", "").split()
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
+        [*filter(None, rustflags), *(f"--remap-path-prefix={old}={name}" for old, name in maps)])
+    if c_too:
+        # shortcut: CFLAGS is split at spaces, so a folder with one in its name stays; public_check says so.
+        prefix = [f"-ffile-prefix-map={old}={name}" for old, name in maps if " " not in old]
+        for variable in ("CFLAGS", "CXXFLAGS"):
+            env[variable] = " ".join(filter(None, [env.get(variable), *prefix]))
+
+
 def main():
     pins = dict(line.split("=", 1) for line in (ROOT / "tools/release/pins.env").read_text().splitlines()
                 if line and not line.startswith("#"))
@@ -69,9 +87,15 @@ def main():
     unpacked.rmdir()
     shutil.copytree(args.game_source, STAGE / "game-source")
 
-    run("cargo", "build", "--locked", "--release", "--manifest-path", ROOT / "rust/Cargo.toml", "-p", "gt-build",
-        *to_target)
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "rust/target"))
+    env = dict(os.environ)
+    cargo_home = os.environ.get("CARGO_HOME", Path.home() / ".cargo")
+    # MSVC takes no such option; what its C code still names, public_check finds.
+    without_building_folders(env, {Path.home(): "home", cargo_home: "cargo", ROOT: ".", target: "target",
+                                   os.environ.get("CARGO_BUILD_BUILD_DIR"): "build"},
+                             c_too=not triple.endswith("msvc"))
+    run("cargo", "build", "--locked", "--release", "--manifest-path", ROOT / "rust/Cargo.toml", "-p", "gt-build",
+        *to_target, env=env)
     if cross:
         target /= triple
     shutil.copy2(target / f"release/gt-build{exe}", STAGE / f"gt-build-{triple}{exe}")
@@ -93,7 +117,6 @@ def main():
         "stage/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
         "../../LICENSE": "LICENSE",
     }
-    env = dict(os.environ)
     if windows:
         shutil.copytree(args.ffmpeg / "bin", STAGE / "libs", ignore=shutil.ignore_patterns("*.exe", "*.lib"))
         if cross:

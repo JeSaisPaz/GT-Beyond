@@ -30,7 +30,8 @@ fn main() {
             _ => usage(&format!("unknown argument '{}'", arg.to_string_lossy())),
         }
     }
-    let data = launcher::paths::data_dir();
+    // Without one the window starts on the first screen, which tells why.
+    let data = launcher::paths::data_dir().ok();
     let mut context = tauri::generate_context!();
     // A forced data folder holds the web view's files too, else they are in the system's place.
     // Tauri's configuration takes no absolute folder, so that window is made in `setup`.
@@ -60,12 +61,14 @@ fn main() {
     }
     let built = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(ipc::setup::Jobs::default())
         .manage(launcher)
         .manage(game)
         .manage(ipc::play::Playing::default())
         .manage(ipc::workshop::Account::default())
         .manage(ipc::cars::Cars::default())
+        .manage(ipc::self_update::SelfUpdate::default())
         .register_asynchronous_uri_scheme_protocol("modicon", ipc::mods::serve_icon)
         .register_asynchronous_uri_scheme_protocol("car", ipc::cars::serve_car)
         .setup(move |app| {
@@ -89,6 +92,7 @@ fn main() {
             ipc::setup::check_disc,
             ipc::setup::cancel_job,
             ipc::setup::setup_state,
+            ipc::setup::reopen_data,
             ipc::setup::copy_disc,
             ipc::setup::convert_art,
             ipc::mods::list_mods,
@@ -117,6 +121,8 @@ fn main() {
             ipc::shell::hd_pack_page,
             ipc::shell::update_page,
             ipc::shell::quit,
+            ipc::self_update::update_look,
+            ipc::self_update::update_install,
             ipc::options::options_info,
             ipc::options::graphics_cards,
             ipc::options::set_option,
@@ -143,6 +149,7 @@ fn main() {
             ipc::workshop::workshop_install,
             ipc::workshop::workshop_prompt,
             ipc::workshop::workshop_install_file,
+            ipc::workshop::workshop_file_plan,
             ipc::workshop::workshop_update,
             ipc::workshop::workshop_account,
             ipc::workshop::workshop_sign_in,
@@ -165,7 +172,9 @@ fn main() {
 }
 
 fn uninstall() -> ! {
-    let data = launcher::paths::data_dir();
+    // Of a data folder that is not there now only the note of its place goes.
+    let data = launcher::paths::data_dir().ok().or_else(launcher::paths::moved);
+    let moved = data.is_some() && data == launcher::paths::moved();
     let done = match &data {
         Some(data) => launcher::uninstall::uninstall(
             data,
@@ -176,8 +185,14 @@ fn uninstall() -> ! {
     };
     match done {
         Ok(()) => {
-            if let Some(data) = data.filter(|data| data.is_dir()) {
-                println!("GT Beyond's files are gone. Your saves are in {}", data.display());
+            match data {
+                Some(data) if data.is_dir() => {
+                    println!("GT Beyond's files are gone. Your saves are in {}", data.display());
+                }
+                Some(data) if !data.exists() && moved => {
+                    println!("{} is not there now: it keeps your saves and the game's files", data.display());
+                }
+                _ => {}
             }
             std::process::exit(0);
         }
@@ -191,7 +206,7 @@ fn uninstall() -> ! {
 fn rebuild_after_update(data: &Path) -> gtcore::Result<()> {
     // Not while another window or a running game uses the folder: the build replaces its files.
     let _window = launcher::lock::lock_data_dir(data)?;
-    let _game = launcher::lock::lock_data_dir(&data.join("logs"))?;
+    let _game = launcher::lock::lock_game(&data.join("logs"))?;
     let version = builder_version(&bundled_builder()?, &Job::default())?;
     launcher::setup::rebuild_after_update(data, &version)
 }

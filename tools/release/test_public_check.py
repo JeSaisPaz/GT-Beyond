@@ -1,11 +1,13 @@
 """public_check.py on small repositories made here. Every forbidden sample is put together at run
 time, so this file does not set the check off."""
 import hashlib
+import io
 import json
 import struct
 import subprocess
 import tempfile
 import unittest
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -91,6 +93,34 @@ class Repo(unittest.TestCase):
                 ("dump.c", "ghidra"),
             },
         )
+
+    def test_a_download_carries_our_drawings_in_an_archive_that_is_looked_into(self):
+        def archive(files):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as z:
+                for name, content in files.items():
+                    z.writestr(name, content)
+            return data.getvalue()
+
+        ours = "usr/lib/GT Beyond/game-source/host/linux/hdart.zip"
+        self.write({ours: archive({"ui/a.svg": b"<svg/>"}), "usr/share/other.zip": archive({"a.svg": b"<svg/>"})})
+        found = public_check.check_download(self.root / "usr", self.hashes)
+        self.assertEqual([(path, rule) for path, rule, _ in found], [("share/other.zip", "archive")])
+        self.write({ours: archive({"ui/a.svg": b"<svg/>", "ui/b.svg": FAKE_TXS3, "c.bin": DISC_FILE})})
+        found = public_check.check_download(self.root / "usr", self.hashes)
+        inside = "lib/GT Beyond/game-source/host/linux/hdart.zip!"
+        self.assertEqual({(path, rule) for path, rule, _ in found if "!" in path},
+                         {(inside + "ui/b.svg", "game-data"), (inside + "c.bin", "disc-file")})
+
+    def test_our_programs_must_not_name_a_folder_of_the_building_pc(self):
+        paths = (b"/home/me/src/lib.rs\0", b"C:\\Users\\me\\.cargo\\lib.rs\0", b"/Users/me/src/a.c\0")
+        ours = ("usr/bin/gt-beyond", "gt-build.exe", "avcodec-61.dll", "usr/lib/x/game-source/host/linux/gt_native")
+        for path, text in zip(ours, (*paths, paths[0])):
+            self.write({path: b"\0" + text})
+        # The compiler we carry names its own authors' folders.
+        self.write({"usr/lib/x/zig/lib/std.zig": paths[1], "usr/bin/clean": b"see /home/ and /Users/ in the text"})
+        found = public_check.check_download(self.root, self.hashes)
+        self.assertEqual({path for path, rule, _ in found if rule == "home-path"}, set(ours))
 
     def test_a_download_with_a_gpl_library_is_refused(self):
         self.write({"usr/lib/libjbig.so.0": b"x", "usr/lib/libtiff.so.5": b"x"})

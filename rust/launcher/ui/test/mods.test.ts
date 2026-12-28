@@ -3,11 +3,12 @@
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import { register } from "node:module";
 import { test } from "node:test";
 import { Window } from "happy-dom";
 
 import { renderCard } from "../src/components/card.js";
-import { addStrings } from "../src/i18n.js";
+import { addStrings, t } from "../src/i18n.js";
 import type { ModCard } from "../src/ipc.js";
 import { dispatch, type NavEvent } from "../src/nav.js";
 
@@ -557,6 +558,7 @@ test("the workshop is worked with the pad alone and the server's words stay text
 
   // Without a server: one sentence, and a mod file can still be installed.
   answers.workshop_search = () => Promise.reject({ code: "E_NO_SERVER", message: "none" });
+  answers.workshop_file_plan = () => [{ id: "f", name: "File", version: "1.0.0", areas: [] }];
   answers.workshop_install_file = () => ({ id: "f", name: "File" });
   answers.set_enabled = () => ({ also: [], prompt: null });
   answers.list_dir = () => ({ path: "/d", entries: [{ name: "f.gtmod", path: "/d/f.gtmod", kind: "file", size: 9 }] });
@@ -706,4 +708,390 @@ test("a volume is heard on the way through its list and kept when it is chosen",
   await goTo((b) => b.dataset.key === "options.car");
   await press("accept");
   assert.equal(went.at(-1), "/cars.html");
+});
+
+/** A click without waiting for what it starts. */
+const click = (selector: string): void => document.querySelector<HTMLElement>(selector)!.click();
+async function tap(selector: string): Promise<void> {
+  click(selector);
+  await settle();
+}
+const text = (selector: string): string => document.querySelector(selector)!.textContent!;
+const dialogs = (): HTMLDialogElement[] => [...document.querySelectorAll("dialog")];
+/** The questions asked, as their headings. */
+const asked = (): (string | null | undefined)[] => dialogs().map((d) => d.querySelector("h2")?.textContent);
+
+test("a lesson page that cannot read its medals lists the lessons and can be left", async () => {
+  answers = { lesson_medals: () => Promise.reject({ code: "E_LEARN_IO", message: "learn.json: EOF" }) };
+  await open("learn", "?damaged");
+  assert.ok(document.querySelectorAll(".lesson-row").length > 0);
+  const before = went.length;
+  await press("back");
+  assert.equal(went.at(-1), "/home.html");
+  assert.equal(went.length, before + 1);
+});
+
+test("a lesson left while it compiles does not start the game, and its result is announced", async () => {
+  const stub = "export async function load() {} export function compileScript() { return { bytes: new Uint8Array([1]), diagnostics: [] }; }";
+  register(
+    "data:text/javascript," +
+      encodeURIComponent(
+        `export async function resolve(specifier, context, next) { return specifier === "/gtts/tools/gtts/compiler/web.js" ` +
+          `? { url: "data:text/javascript,${encodeURIComponent(stub)}", shortCircuit: true } : next(specifier, context); }`,
+      ),
+  );
+  // TypeScript's script tag: there is no file to load here.
+  const append = document.head.append;
+  document.head.append = (node: Node) => void queueMicrotask(() => node.dispatchEvent(new window.Event("load") as unknown as Event));
+  answers = { lesson_medals: () => ({}), test_lesson: () => ({ trace: [], skipped: null, outcome: { result: "closed" } }) };
+  await open("learn", "?left");
+  await tap('[data-lesson="pay"]');
+  const editor = document.querySelector("textarea.editor")!;
+  assert.equal(document.getElementById(editor.getAttribute("aria-labelledby")!)!.textContent, "1. Pay yourself");
+  assert.equal(document.querySelector(".verdict")!.getAttribute("role"), "status");
+  // The compiler's module is read off this thread: waited for, not counted in turns.
+  const compiled = async (verdict: Element) => {
+    while (verdict.textContent === t("en", "learn.checking")) await new Promise((resolve) => setTimeout(resolve, 5));
+    await settle();
+  };
+  click('[data-id="learn.test"]');
+  const left = document.querySelector(".verdict")!;
+  click('[data-id="learn.back"]');
+  await compiled(left);
+  assert.equal(called("test_lesson").length, 0);
+  await tap('[data-lesson="pay"]');
+  click('[data-id="learn.test"]');
+  await compiled(document.querySelector(".verdict")!);
+  assert.equal(called("test_lesson").length, 1);
+  document.head.append = append;
+});
+
+test("while Play prepares the home screen stays", async () => {
+  const game = Promise.withResolvers<unknown>();
+  answers = { home_car: () => null, play: () => game.promise };
+  await open("home", "?held");
+  await tap(".gtile-play");
+  const before = went.length;
+  await tap(".gtile-mods");
+  await tap(".car-choice");
+  await press("back");
+  assert.equal(went.length, before);
+  assert.deepEqual(dialogs(), []);
+  game.resolve({ result: "closed", update: null });
+  await settle();
+  await tap(".gtile-mods");
+  assert.equal(went.at(-1), "/mods.html");
+});
+
+test("a late answer of the server does not replace the page asked for since", async () => {
+  const slow = Promise.withResolvers<unknown>();
+  const list = [remote({ id: "a", name: "Mod A" }), remote({ id: "b", name: "Mod B" })];
+  answers = {
+    workshop_search: () => ({ mods: list, page: 1, per_page: 20, total: 2 }),
+    workshop_mod: ({ id }) => (id === "a" ? slow.promise : list[1]),
+    workshop_icon: () => new ArrayBuffer(0),
+    workshop_account: () => null,
+  };
+  await open("workshop", "?late");
+  await tap('[data-id="a"]');
+  await tap('[data-id="b"]');
+  slow.resolve(list[0]);
+  await settle();
+  assert.equal(text("[data-page] h2"), "Mod B");
+
+  const later = Promise.withResolvers<unknown>();
+  answers.workshop_mod = () => later.promise;
+  await press("back");
+  await tap('[data-id="a"]');
+  await tap("[data-publish]");
+  later.resolve(list[0]);
+  await settle();
+  assert.ok(document.querySelector<HTMLElement>("[data-page]")!.hidden);
+  assert.ok(!document.querySelector<HTMLElement>("[data-send]")!.hidden);
+});
+
+test("a refused upload says why, and a mod file says what it changes before it is installed", async () => {
+  let installed = false;
+  const why = "scripts/main.ts: calls a function the game does not have";
+  answers = {
+    workshop_search: () => ({
+      mods: [remote({ id: "f", name: "File", publisher: "kaz-gh", installed: installed ? "1.0.0" : null })],
+      page: 1,
+      per_page: 20,
+      total: 1,
+    }),
+    workshop_icon: () => new ArrayBuffer(0),
+    workshop_account: () => "kaz",
+    workshop_mine: () => [],
+    list_dir: () => ({ path: "/d", entries: [{ name: "f.gtmod", path: "/d/f.gtmod", kind: "file", size: 9 }] }),
+    workshop_publish: () => Promise.reject({ code: "E_PUBLISH", message: why }),
+    workshop_file_plan: () => [{ id: "f", name: "File", version: "1.0.0", areas: ["career"] }],
+    workshop_install_file: () => {
+      installed = true;
+      return { id: "f", name: "File" };
+    },
+    set_enabled: () => ({ also: [], prompt: null }),
+  };
+  await open("workshop", "?why");
+  assert.ok(text("[data-mods] .card").includes("by <b>kaz</b> (GitHub: kaz-gh)"), text("[data-mods] .card"));
+
+  await tap("[data-publish]");
+  await tap("[data-folder]");
+  await tap('[data-kind="here"]');
+  await tap('[data-key="workshop.send"]');
+  const [refusal] = dialogs();
+  assert.ok(refusal, "no dialog");
+  assert.ok(refusal.textContent!.includes(why), refusal.textContent!);
+  const described = document.getElementById(refusal.getAttribute("aria-describedby")!)!;
+  assert.ok(described.textContent!.includes(why));
+  assert.equal(refusal.getAttribute("aria-label"), "The mod could not be sent.");
+  await tap('dialog [data-key="close"]');
+
+  // The same question as for a mod of the server; "Cancel" installs nothing.
+  await tap("[data-browse]");
+  await tap("[data-file]");
+  assert.equal(dialogs()[0]!.getAttribute("aria-label"), "Choose a mod file");
+  await tap('[data-kind="file"]');
+  assert.deepEqual(asked(), ["Install File?"]);
+  assert.ok(text("dialog").includes("Changes your credits and career"));
+  await tap('dialog [data-key="work.cancel"]');
+  assert.equal(called("workshop_install_file").length, 0);
+  await tap("[data-file]");
+  await tap('[data-kind="file"]');
+  await tap('dialog [data-key="workshop.install"]');
+  assert.deepEqual(called("workshop_install_file"), [{ path: "/d/f.gtmod" }]);
+  // The list shown says what the preset has now.
+  assert.equal(text("[data-mods] .card-switch"), "In your preset");
+});
+
+test("a share code says what its mods change; a preset that cannot be read is marked and not used", async () => {
+  answers = {
+    list_presets: () => ({
+      active: "p",
+      presets: [...PRESETS.presets, { id: "preset-cut", name: "preset-cut", locked: false, mods: 0, broken: true }],
+    }),
+    preview_code: () => [{ id: "cup", name: "Cup", version: "1.0.0", download: true, available: true, areas: ["physics"] }],
+    apply_code: () => "preset-x",
+  };
+  await open("presets", "?broken");
+  const broken = document.querySelector('[data-id="preset-cut"]')!;
+  assert.equal(broken.getAttribute("aria-disabled"), "true");
+  assert.ok(broken.textContent!.includes("Cannot be read: preset-cut"), broken.textContent!);
+  await tap('[data-id="preset-cut"]');
+  assert.deepEqual(called("select_preset"), []);
+  assert.equal(text("[data-status]"), "Cannot be read: preset-cut");
+
+  const code = async () => {
+    await tap("[data-paste]");
+    const paste = new window.Event("paste", { bubbles: true });
+    Object.assign(paste, { clipboardData: { getData: () => "GTB1-AB" } });
+    focused().dispatchEvent(paste as unknown as Event);
+    await press("start");
+    await tap('dialog [data-key="code.install"]');
+  };
+  await code();
+  assert.ok(text("dialog").includes("Changes how cars drive"), text("dialog"));
+  await tap('dialog [data-key="work.cancel"]');
+  assert.deepEqual(dialogs(), []);
+  await code();
+  await tap('dialog [data-key="workshop.install"]');
+  await press("start"); // the name, left empty
+  assert.deepEqual(dialogs(), []);
+
+  await tap("[data-new]");
+  for (const key of "x") focused().dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }) as unknown as Event);
+  await press("start");
+  const sources = shown(document.querySelector("dialog.ask")!).map((b) => b.textContent);
+  assert.ok(!sources.some((label) => label!.includes("preset-cut")), String(sources));
+  await press("back");
+});
+
+test("the import says it replaces saves, and offers no Cancel it cannot keep", async () => {
+  const done = Promise.withResolvers<number>();
+  answers = {
+    list_presets: () => PRESETS,
+    list_dir: () => ({ path: "/saves", entries: [] }),
+    find_saves: () => ["UCES01245-GAMEDAT"],
+    import_saves: () => done.promise,
+  };
+  await open("import", "?replaces");
+  await tap("[data-choose]");
+  await tap('[data-kind="here"]');
+  assert.ok(text("dialog").includes(t("en", "import.replaces", { name: "Mine" })), text("dialog"));
+  await tap('dialog [data-key="import.confirm"]');
+  assert.deepEqual(shown(document.querySelector("dialog.busy")!), []);
+  done.resolve(1);
+  await settle();
+  assert.deepEqual(dialogs(), []);
+});
+
+test("data on a folder that is not there is named; try again or start anew", async () => {
+  const missing = () => Promise.reject({ code: "E_DATA_MISSING", message: "/mnt/usb/GT Beyond" });
+  answers = { setup_state: missing, reopen_data: missing };
+  await open("first", "?missing");
+  const line = t("en", "data.missing.detail", { path: "/mnt/usb/GT Beyond" });
+  assert.ok(text("dialog").includes(line), text("dialog"));
+  assert.deepEqual(shown(document.querySelector("dialog")!).map((b) => (b as HTMLElement).dataset.key), [
+    "data.missing.again",
+    "data.missing.anew",
+  ]);
+  await tap('dialog [data-key="data.missing.again"]');
+  assert.deepEqual(called("reopen_data"), [{ anew: false }]);
+  assert.equal(dialogs().length, 1, "still missing: asked again");
+  answers.reopen_data = () => new Promise(() => {});
+  await tap('dialog [data-key="data.missing.anew"]');
+  assert.deepEqual(called("reopen_data").at(-1), { anew: true });
+});
+
+test("options fields are named; the graphics cards are looked for once; a second window stops a move", async () => {
+  const cards = Promise.withResolvers<string[]>();
+  answers = {
+    options_info: () => ({
+      enhanced: true, hd_textures: "", language: "en", server: "", controls: [{ button: "cross", keys: [], pads: [] }],
+      music_volume: 100, menu_volume: 100, graphics_card: "", data: "/d", disc: "/d/disc", saves: "/d/saves", movable: true,
+    }),
+    home_car: () => ({ code: "a_1", name: "Honda NSX '91", maker: "Honda", drawn: true }),
+    graphics_cards: () => cards.promise,
+    list_dir: () => ({ path: "/e", entries: [] }),
+    move_target: () => "/e/GT Beyond",
+    move_data: () => Promise.reject({ code: "E_SETUP_BUSY", message: "busy" }),
+  };
+  sessionStorage.clear();
+  await open("options", "?named");
+  const name = (selector: string): string =>
+    document
+      .querySelector(selector)!
+      .getAttribute("aria-labelledby")!
+      .split(" ")
+      .map((id) => {
+        const part = document.getElementById(id)!;
+        return part.getAttribute("aria-label") ?? part.textContent;
+      })
+      .join(" ");
+  assert.equal(name('[data-id="options.card"]'), "Graphics card Automatic");
+  assert.equal(name('[data-id="options.car"]'), "Car on the home screen Honda NSX '91");
+
+  await tap('[data-id="options.card"]');
+  await tap('[data-id="options.card"]');
+  cards.resolve(["GPU"]);
+  await settle();
+  assert.equal(dialogs().length, 1);
+  await press("back");
+
+  await tap('[data-tab="controls"]');
+  assert.equal(name('[data-id="bind.cross.keys"]'), "✕ Keyboard —");
+  await tap('[data-tab="folders"]');
+  assert.equal(name('[data-id="open.saves"]'), "Saves Open");
+  await tap('[data-id="options.move"]');
+  await tap('[data-kind="here"]');
+  await tap('dialog [data-key="options.move.yes"]');
+  assert.equal(text("[data-message]"), t("en", "options.move.busy"));
+});
+
+test("a slow folder does not take over the browser again", async () => {
+  const slow = Promise.withResolvers<unknown>();
+  const folder = (path: string, names: string[]) => ({
+    path,
+    entries: [
+      { name: "..", path: "/", kind: "up", size: 0 },
+      ...names.map((name) => ({ name, path: `${path}/${name}`, kind: "dir", size: 0 })),
+    ],
+  });
+  answers = { list_dir: ({ path }) => (path === "/h/net" ? slow.promise : path === "/" ? folder("/", ["h"]) : folder("/h", ["net"])) };
+  const { pickFile } = await import("../src/components/files.js");
+  const picked = pickFile({ lang: "en", title: "files.title", start: "/h" });
+  await settle();
+  await tap('[data-path="/h/net"]');
+  await press("menu");
+  slow.resolve(folder("/h/net", ["x"]));
+  await settle();
+  assert.equal(text(".files-path"), "/");
+  await press("back");
+  assert.equal(await picked, null);
+});
+
+test("a newer GT Beyond is told once a start, waits for the game and is installed only on a yes", async () => {
+  const LATER = "update.later";
+  sessionStorage.removeItem(LATER);
+  const look = Promise.withResolvers<unknown>();
+  const game = Promise.withResolvers<unknown>();
+  const work = Promise.withResolvers<void>();
+  const newer = { version: "0.3.3", notes: `Fixed: ${HOSTILE}\n\nThe second line` };
+  answers = {
+    home_car: () => null,
+    play: () => game.promise,
+    update_look: () => look.promise,
+    update_install: () => work.promise,
+  };
+  // The home screen does not wait for the answer, and a game that starts meanwhile is left alone.
+  await open("home", "?update");
+  await goTo((b) => b.dataset.key === "home.play");
+  await press("accept");
+  look.resolve(newer);
+  await settle();
+  assert.equal(document.querySelector("dialog"), null);
+  game.resolve({ result: "closed", update: null });
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  let dialog = document.querySelector("dialog.ask")!;
+  assert.equal(dialog.querySelector("h2")!.textContent, "GT Beyond 0.3.3 is ready");
+  const lines = () => [...dialog.querySelectorAll("p")].map((p) => p.textContent);
+  assert.deepEqual(lines(), [`Fixed: ${HOSTILE}`, "The second line", t("en", "show.update.note")]);
+  assert.deepEqual(shown(dialog).map((b) => b.textContent), ["Later", "Update now"]);
+  // The press that was meant for the screen below must not update.
+  assert.equal(focused().dataset.key, "update.later");
+  await reachesAll(dialog);
+
+  // Circle, too, is a later: not told again until the next start.
+  await press("back");
+  assert.equal(document.querySelector("dialog"), null);
+  assert.equal(focused().dataset.key, "home.play");
+  await open("home", "?update2");
+  assert.equal(called("update_look").length, 1);
+  assert.equal(document.querySelector("dialog"), null);
+  assert.deepEqual(called("update_install"), []);
+
+  // The next start.
+  sessionStorage.removeItem(LATER);
+  await open("home", "?update3");
+  await goTo((b) => b.dataset.key === "update.now");
+  await press("accept");
+  dialog = document.querySelector("dialog.busy")!;
+  assert.equal(called("update_install").length, 1);
+  heard["job-progress"]!({ payload: { done: 1, total: 4 } as unknown as string });
+  assert.equal(dialog.querySelector("progress")!.value, 0.25);
+  await press("accept");
+  assert.equal(called("cancel_job").length, 1);
+  work.reject({ code: "E_CANCELLED", message: "cancelled" });
+  await settle();
+  assert.equal(document.querySelector("dialog"), null, "a cancel needs no word");
+});
+
+test("an update that failed says why, that the old version stays, and where the download is", async () => {
+  sessionStorage.removeItem("update.later");
+  const said: Record<string, string> = {
+    E_UPDATE_FOLDER: "GT Beyond cannot write to its folder: /opt/games.",
+    E_UPDATE_SPACE: "There is not enough free disk space.",
+    E_UPDATE_SIGNATURE: "The download is not a genuine GT Beyond",
+    E_UPDATE_DOWNLOAD: "The new version could not be downloaded.",
+    E_PLAY_BUSY: "GT Beyond is still at work",
+    E_JOB_BUSY: "GT Beyond is still at work",
+    E_UPDATE_IO: "That did not work.",
+  };
+  for (const [code, words] of Object.entries(said)) {
+    answers = {
+      home_car: () => null,
+      update_look: () => ({ version: "0.3.3", notes: null }),
+      update_install: () => Promise.reject({ code, message: "/opt/games" }),
+    };
+    await open("home", `?failed-${code}`);
+    await goTo((b) => b.dataset.key === "update.now");
+    await press("accept");
+    const dialog = document.querySelector("dialog.ask")!;
+    assert.ok(dialog.textContent!.includes(words), dialog.textContent!);
+    assert.ok(dialog.textContent!.includes("Your version stays as it was."));
+    await goTo((b) => b.dataset.key === "update.page");
+    await press("accept");
+    assert.equal(called("update_page").length, 1);
+    assert.equal(document.querySelector("dialog"), null);
+  }
 });

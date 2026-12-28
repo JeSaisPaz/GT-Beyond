@@ -95,9 +95,11 @@ fn build(scenario: &str, out: &Path) -> io::Result<()> {
     fs::create_dir_all(out.join("game bin"))?;
     fs::write(out.join(executable), "executable")?;
     fs::write(out.join("game bin/game.elf"), "elf")?;
+    fs::write(out.join("game bin/gt_game.bin"), "the game")?;
     let manifest = format!(
         r#"{{"schema":"gt.build.v1","builder":"gt-fake-build","version":"1.0.0","launch_contract":1,
-"disc_sha256":"00","executable":"{executable}","elf":"game bin/game.elf","executable_sha256":"{}"}}"#,
+"disc_sha256":"00","executable":"{executable}","elf":"game bin/game.elf","executable_sha256":"{}",
+"files":{{"game bin/gt_native":10,"game bin/game.elf":3,"game bin/gt_game.bin":8}}}}"#,
         gtcore::sha256_hex(b"executable")
     );
     fs::write(out.join("build.json.part"), &manifest)?;

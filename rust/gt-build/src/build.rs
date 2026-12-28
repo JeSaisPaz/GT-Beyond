@@ -151,9 +151,10 @@ fn parallel<'a, I: Sync, T: Send>(jobs: usize, items: &'a [I], work: impl Fn(&'a
     Ok(results.into_iter().map(|(_, done)| done).collect())
 }
 
-/// One hash over every header of the source: a changed header compiles everything again.
-/// shortcut: no list of which unit reads which header; make one if headers start changing often.
-fn headers_digest(folder: &Path) -> Result<Vec<u8>> {
+/// One hash over everything a unit may include: every header, and every `.c` file that is no unit's own
+/// (game_image_glue.c includes race_hooks.c). A change of one compiles everything again.
+/// shortcut: no list of which unit reads which file; make one if headers start changing often.
+fn included_digest(folder: &Path, compiled: &HashMap<&str, ([u8; 32], u64)>) -> Result<Vec<u8>> {
     let mut found = Vec::new();
     let mut folders = vec![folder.to_path_buf()];
     while let Some(dir) = folders.pop() {
@@ -162,16 +163,23 @@ fn headers_digest(folder: &Path) -> Result<Vec<u8>> {
             let path = entry.path();
             if entry.file_type().map_err(io_error(&path))?.is_dir() {
                 folders.push(path);
-            } else if path.extension().is_some_and(|e| e == "h" || e == "inc" || e == "hpp") {
-                found.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(folder).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let included = match path.extension().and_then(|e| e.to_str()) {
+                Some("h" | "inc" | "hpp") => true,
+                Some("c") => !compiled.contains_key(name.as_str()),
+                _ => false,
+            };
+            if included {
+                found.push((name, path));
             }
         }
     }
     found.sort_unstable();
     let mut hasher = Sha256::new();
-    for path in found {
+    for (name, path) in found {
         let bytes = fs::read(&path).map_err(io_error(&path))?;
-        let name = path.strip_prefix(folder).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         hasher.update(format!("{name}\0{}\0", bytes.len()));
         hasher.update(&bytes);
     }
@@ -248,7 +256,7 @@ struct Compiler<'a> {
     zig_version: &'a [u8],
     source: &'a Path,
     out: &'a Path,
-    headers: Vec<u8>,
+    included: Vec<u8>,
     /// Per source file: its hash and length.
     content: HashMap<&'a str, ([u8; 32], u64)>,
     progress: Progress,
@@ -259,7 +267,7 @@ struct Compiler<'a> {
 impl<'a> Compiler<'a> {
     fn unit(&self, files: &'a [String], flags: &'a Flags) -> Unit<'a> {
         let mut hasher = Sha256::new();
-        for part in [self.zig_version, flags.written.as_bytes(), &self.headers] {
+        for part in [self.zig_version, flags.written.as_bytes(), &self.included] {
             hasher.update((part.len() as u64).to_le_bytes());
             hasher.update(part);
         }
@@ -399,6 +407,14 @@ pub fn build(options: &Options) -> Result<()> {
     {
         return Err(io_error(&manifest)(e));
     }
+    // What a release no longer has must not stay: these two are this build's alone.
+    for folder in [out.join("builtin"), out.join("run")] {
+        if let Err(e) = fs::remove_dir_all(&folder)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(io_error(&folder)(e));
+        }
+    }
 
     phase("decrypt");
     let disc_sha256 = unpack(options)?;
@@ -423,7 +439,7 @@ pub fn build(options: &Options) -> Result<()> {
         zig_version: &zig_version,
         source: &folder,
         out: &out,
-        headers: headers_digest(&folder)?,
+        included: included_digest(&folder, &content)?,
         content,
         progress: Progress { weight, files, at: Mutex::new((0, 0, 0.0)) },
         split: Mutex::new(Vec::new()),
@@ -461,6 +477,7 @@ pub fn build(options: &Options) -> Result<()> {
     let host = source.host.get(system).filter(|h| !h.is_empty());
     let host = host.ok_or_else(|| bad_input(format!("source.json has no host for {system}")))?;
     let mut executable = None;
+    let mut made = vec![out.join("EBOOT.dec.BIN"), image];
     for file in host {
         let from = options.source.join(file);
         let name = from.file_name().ok_or_else(|| bad_input(format!("source.json: not a file: {file}")))?;
@@ -470,18 +487,25 @@ pub fn build(options: &Options) -> Result<()> {
         }
         put(&to, |part| fs::copy(&from, part).map(drop))?;
         executable.get_or_insert_with(|| (format!("game/{}", name.to_string_lossy()), to.clone()));
+        made.push(to);
     }
     let (executable, path) = executable.expect("the host list is not empty");
     // What the host reads besides the disc: fonts, tables, schemas.
-    copy_tree(&options.source.join("data"), &out)?;
-    built_in_options(&options.source.join("builtin"), &options.disc, &out)?;
+    copy_tree(&options.source.join("data"), &out, &mut made)?;
+    built_in_options(&options.source.join("builtin"), &options.disc, &out, &mut made)?;
+    // Every file the game is made of, with its size: the launcher builds again when one is missing or differs.
+    let mut sizes = BTreeMap::new();
+    for file in &made {
+        let size = fs::metadata(file).map_err(io_error(file))?.len();
+        sizes.insert(file.strip_prefix(&out).unwrap_or(file).to_string_lossy().replace('\\', "/"), size);
+    }
     let mut hasher = Sha256::new();
     io::copy(&mut File::open(&path).map_err(io_error(&path))?, &mut HashWriter(&mut hasher)).map_err(io_error(&path))?;
     let executable_sha256: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let text = json!({
         "schema": "gt.build.v1", "builder": "gt-build", "version": version, "launch_contract": LAUNCH_CONTRACT,
         "disc_sha256": disc_sha256, "executable": executable, "elf": "EBOOT.dec.BIN",
-        "executable_sha256": executable_sha256,
+        "executable_sha256": executable_sha256, "files": sizes,
     });
     put(&manifest, |part| fs::write(part, format!("{text:#}\n")))?;
     let mut keep = compiler.split.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -495,7 +519,7 @@ pub fn build(options: &Options) -> Result<()> {
 /// The PC settings in the game's own menus (tools/pcoptions): each `<path>.gtpd` under `deltas` is our
 /// difference to the disc's `<path>` in GT.VOL, and the result goes to `<out>/builtin`, which the game
 /// takes as `--builtin`. Nothing without `deltas`.
-fn built_in_options(deltas: &Path, disc: &Path, out: &Path) -> Result<()> {
+fn built_in_options(deltas: &Path, disc: &Path, out: &Path, made: &mut Vec<PathBuf>) -> Result<()> {
     let names = delta_names(deltas, "")?;
     if names.is_empty() {
         return Ok(());
@@ -512,6 +536,7 @@ fn built_in_options(deltas: &Path, disc: &Path, out: &Path) -> Result<()> {
         let folder = to.parent().expect("a file has a folder");
         fs::create_dir_all(folder).map_err(io_error(folder))?;
         put(&to, |part| fs::write(part, &changed))?;
+        made.push(to);
     }
     fs::remove_dir_all(&originals).map_err(io_error(&originals))
 }
@@ -536,8 +561,8 @@ fn delta_names(folder: &Path, prefix: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Every file under `from`, at the same place under `to`; nothing when there is no `from`.
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+/// Every file under `from`, at the same place under `to`, each added to `made`; nothing when there is no `from`.
+fn copy_tree(from: &Path, to: &Path, made: &mut Vec<PathBuf>) -> Result<()> {
     let entries = match fs::read_dir(from) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -548,9 +573,10 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         let entry = entry.map_err(io_error(from))?;
         let (path, target) = (entry.path(), to.join(entry.file_name()));
         if path.is_dir() {
-            copy_tree(&path, &target)?;
+            copy_tree(&path, &target, made)?;
         } else {
             put(&target, |part| fs::copy(&path, part).map(drop))?;
+            made.push(target);
         }
     }
     Ok(())

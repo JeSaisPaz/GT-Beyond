@@ -32,7 +32,8 @@ mkdir -p "$out/home"
 ln -s "$iso" "$out/home/"
 data="$out/home/.local/share/GT Beyond"
 
-export HOME=$out/home GDK_BACKEND=x11
+# Without the question about a newer version, which would take the keys below.
+export HOME=$out/home GDK_BACKEND=x11 GT_BEYOND_NO_UPDATE=1
 unset WAYLAND_DISPLAY XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_RUNTIME_DIR GT_BEYOND_HOME GT_AT3WAV
 setsid "$app" >"$out/gt-beyond.log" 2>&1 &
 pid=$!

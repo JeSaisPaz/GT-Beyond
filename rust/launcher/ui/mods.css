@@ -49,6 +49,7 @@
 .status { min-height: 1.4em; color: var(--text); }
 
 .preset-list { flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--rule); }
+.preset[aria-disabled="true"] { opacity: 0.6; }
 .preset-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .preset-mods { color: var(--text); font-variant-numeric: tabular-nums; }
 .preset-state { min-width: 6rem; text-align: right; color: #ffa632; }

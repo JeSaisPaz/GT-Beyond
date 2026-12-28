@@ -145,8 +145,17 @@ function show(lesson: Lesson): void {
     editor.setRangeText("  ", editor.selectionStart, editor.selectionEnd, "end");
     editor.dispatchEvent(new Event("input"));
   });
+  const heading = element("h2", "", `${LESSONS.indexOf(lesson) + 1}. ${t(lang, `learn.${lesson.id}.name`)}`);
+  heading.id = "lesson-name";
+  const mission = element("p", "mission", t(lang, `learn.${lesson.id}.mission`));
+  mission.id = "lesson-mission";
+  editor.setAttribute("aria-labelledby", heading.id);
+  editor.setAttribute("aria-describedby", mission.id);
+  // Both are read out when they change.
   const verdict = element("p", "verdict");
+  verdict.setAttribute("role", "status");
   const help = element("div");
+  help.setAttribute("role", "status");
   const judge = (text: string, kind: "good" | "bad" | "") => {
     verdict.textContent = text;
     verdict.className = `verdict ${kind}`;
@@ -164,7 +173,8 @@ function show(lesson: Lesson): void {
   };
   const test = async () => {
     const built = await check();
-    if (!built?.bytes) return;
+    // The lesson was left while it compiled: nothing to run.
+    if (!built?.bytes || !editor.isConnected) return;
     judge(t(lang, "learn.running"), "");
     const run = await testLesson(editor.value, [...built.bytes]);
     if (run.skipped) return judge(skipped(lang, run.skipped), "bad");
@@ -211,8 +221,8 @@ function show(lesson: Lesson): void {
   action("learn.back", () => list(lesson.id));
 
   section.append(
-    element("h2", "", `${LESSONS.indexOf(lesson) + 1}. ${t(lang, `learn.${lesson.id}.name`)}`),
-    element("p", "mission", t(lang, `learn.${lesson.id}.mission`)),
+    heading,
+    mission,
     editor,
     actions,
     verdict,
@@ -233,7 +243,8 @@ async function start(): Promise<void> {
   lang = info.lang;
   await loadStrings(lang);
   localize(lang);
-  medals = await lessonMedals();
+  // Medals that cannot be read count as none: the lessons are still there to be done.
+  medals = await lessonMedals().catch(() => ({}));
 
   const leave = () => location.replace("/home.html");
   const back = () => (open ? list(open.id) : leave());

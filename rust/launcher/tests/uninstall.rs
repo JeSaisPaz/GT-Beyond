@@ -39,6 +39,7 @@ fn only_the_saves_and_what_is_not_ours_stay() {
         "data/game/controls.ini",
         "data/mods/a/mod.toml",
         "data/settings.json",
+        "data/settings.json.bad",
         "data/memstick/PSP/SAVEDATA/S/DATA.BIN",
         "data/memstick/PSP/GAME/x",
         "data/profiles/p/profile.json",
@@ -47,6 +48,7 @@ fn only_the_saves_and_what_is_not_ours_stay() {
         "data/backups/p/S/DATA.BIN",
         "data/holiday.jpg",
         "config/GT Beyond/data-folder",
+        "config/GT Beyond/data-folder.lock",
         "cache/webview/x",
     ] {
         write(&root, name);

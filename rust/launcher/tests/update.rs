@@ -17,10 +17,10 @@ use gtcore::{CoreError, E_DEP_MISSING, E_ORDER_CYCLE, GAME_ID, Result, sha256_he
 use launcher::share::{E_SHARE_CODE, apply_share, encode_share, plan_share};
 use launcher::source::{
     E_CHECKSUM, E_MOD_UNAVAILABLE, E_SOURCE, E_SOURCE_OFFLINE, E_SOURCE_URL, HttpSource,
-    E_SOURCE_TIMEOUT, MAX_PACKAGE_BYTES, ModSource, PLAY_UPDATE_DEADLINE, RemoteVersion,
+    E_SOURCE_BUSY, E_SOURCE_TIMEOUT, MAX_PACKAGE_BYTES, ModSource, PLAY_UPDATE_DEADLINE, RemoteVersion,
 };
 use launcher::state::{LauncherPaths, LauncherState};
-use launcher::update::{add_with_dependencies, plan_add, update_preset, update_preset_accepting};
+use launcher::update::{UpdateCheck, add_with_dependencies, plan_add, update_preset, update_preset_accepting};
 
 fn temp_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("gtlauncher-update-{}-{name}", std::process::id()));
@@ -63,6 +63,11 @@ fn package(root: &Path, id: &str, version: &str, extra: &str, files: &[(&str, &s
     for (name, text) in files {
         fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
         fs::write(dir.join(name), text).unwrap();
+        if name.ends_with(".ts") {
+            let built = dir.join(gtcore::package::built_path(name));
+            fs::create_dir_all(built.parent().unwrap()).unwrap();
+            fs::write(built, "ADCH012\0").unwrap();
+        }
     }
     let out = root.join(format!("src/{id}-{version}.gtmod"));
     gtcore::package::pack_dir(&dir, &out).unwrap();
@@ -92,6 +97,7 @@ impl Fake {
             version: version.into(),
             sha256: self.sha_lie.clone().unwrap_or_else(|| sha256_hex(bytes)),
             size: self.size_lie.unwrap_or(bytes.len() as u64),
+            ..Default::default()
         })
     }
 
@@ -189,7 +195,7 @@ fn dependencies_are_installed_first() {
     assert_eq!(fs::read_to_string(backup).unwrap(), "before");
     assert!(state.launch_plan().is_ok());
     // Nothing is left of the downloads.
-    assert!(!state.paths.mods_dir.join(".download").exists());
+    assert!(listing(&state.paths.mods_dir).iter().all(|path| !path.starts_with('.')));
     // Adding again downloads nothing; into Vanilla nothing can be added.
     assert!(add_with_dependencies(&server, &mut state, "a").unwrap().is_empty());
     assert_eq!(server.fetched.borrow().len(), 3);
@@ -428,6 +434,7 @@ fn ids_and_versions_cannot_leave_the_library() {
                 version: self.1.into(),
                 sha256: "0".repeat(64),
                 size: 1,
+                ..Default::default()
             }))
         }
         fn exact(&self, id: &str, _: &str) -> Result<Option<RemoteVersion>> {
@@ -928,6 +935,178 @@ fn an_update_that_takes_too_long_leaves_play_with_what_is_installed() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// A server that serves `fake`, has pulled `pulled`, and fails with `code` at the packages in `stuck`.
+struct Stuck {
+    fake: Fake,
+    pulled: Vec<(&'static str, &'static str)>,
+    stuck: Vec<&'static str>,
+    code: &'static str,
+}
+
+impl ModSource for Stuck {
+    fn latest(&self, id: &str) -> Result<Option<RemoteVersion>> {
+        Ok(self.listing(id)?.0)
+    }
+    fn listing(&self, id: &str) -> Result<(Option<RemoteVersion>, Vec<String>)> {
+        let gone = self.pulled.iter().filter(|(i, _)| *i == id).map(|(_, v)| v.to_string()).collect();
+        Ok((self.fake.latest(id)?, gone))
+    }
+    fn exact(&self, id: &str, version: &str) -> Result<Option<RemoteVersion>> {
+        self.fake.exact(id, version)
+    }
+    fn fetch(&self, v: &RemoteVersion, to: &Path) -> Result<()> {
+        if self.stuck.contains(&v.id.as_str()) {
+            return Err(CoreError::new(self.code, "stuck"));
+        }
+        self.fake.fetch(v, to)
+    }
+}
+
+/// The large update of one mod must not keep the others from theirs, nor a pulled one running.
+#[test]
+fn a_slow_update_holds_up_neither_a_pull_nor_the_other_updates() {
+    let root = temp_root("pull-behind-slow");
+    let mut fake = Fake::default();
+    let noise: String = (0..5000u32).map(|n| format!("{:x}", n.wrapping_mul(2654435761))).collect();
+    for id in ["large", "small", "bad"] {
+        fake.publish(&root, id, "1.0.0", "", &[]);
+    }
+    let mut state = launcher(&root);
+    for id in ["large", "small", "bad"] {
+        add_with_dependencies(&fake, &mut state, id).unwrap();
+    }
+    fake.publish(&root, "large", "1.1.0", "", &[("a.txt", &noise)]);
+    fake.publish(&root, "small", "1.1.0", "", &[]);
+    let server = Stuck { fake, pulled: vec![("bad", "1.0.0")], stuck: vec!["large"], code: E_SOURCE_TIMEOUT };
+    let report = update_preset(Some(&server), &mut state, "p").unwrap();
+    assert!(report.timed_out && report.offline, "{report:?}");
+    assert_eq!((&report.updated[..], &report.pulled[..]), (&["small".to_string()][..], &["bad".to_string()][..]));
+    assert_eq!(preset(&state).enabled, ["large", "small"]);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Sixty mods take more than one hour's downloads: what is there already is not fetched again.
+#[test]
+fn a_busy_server_costs_only_what_it_did_not_send() {
+    let root = temp_root("busy");
+    let mut fake = Fake::default();
+    fake.publish(&root, "a", "1.0.0", "depends = [\"b\", \"c\"]\n", &[]);
+    fake.publish(&root, "b", "1.0.0", "", &[]);
+    fake.publish(&root, "c", "1.0.0", "", &[]);
+    let mut state = launcher(&root);
+    let mut server = Stuck { fake, pulled: Vec::new(), stuck: vec!["c"], code: E_SOURCE_BUSY };
+    assert_eq!(add_with_dependencies(&server, &mut state, "a").unwrap_err().code, E_SOURCE_BUSY);
+    assert!(preset(&state).enabled.is_empty() && state.library.mods.is_empty());
+    server.stuck.clear();
+    add_with_dependencies(&server, &mut state, "a").unwrap();
+    assert_eq!(*server.fake.fetched.borrow(), ["a 1.0.0", "b 1.0.0", "c 1.0.0"]);
+    assert!(!state.paths.mods_dir.join(".kept/a.gtmod").exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A server that sends `first` bytes of each download and hangs up; with `Range` the rest, and so on.
+fn hangs_up(package: Vec<u8>, first: usize) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                request.push(byte[0]);
+            }
+            let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            let len = package.len();
+            if !text.contains("/download") {
+                let body = serde_json::json!({"mod_data": {"id": "a"}, "versions": [
+                    {"version": "1.1.0", "sha256": sha256_hex(&package), "size": len}]}).to_string();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                continue;
+            }
+            let from = text.lines().find_map(|l| l.strip_prefix("range: bytes=")?.strip_suffix('-')?.parse::<usize>().ok());
+            log.lock().unwrap().push(format!("{from:?}"));
+            let at = from.unwrap_or(0);
+            let head = match from {
+                Some(_) => format!("206 Partial Content\r\nContent-Range: bytes {at}-{}/{len}", len - 1),
+                None => "200 OK".to_string(),
+            };
+            let _ = write!(stream, "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", len - at);
+            let _ = stream.write_all(&package[at..len.min(at + first)]);
+        }
+    });
+    (url, seen)
+}
+
+#[test]
+fn a_download_that_broke_off_goes_on_at_the_next_start() {
+    let root = temp_root("resume");
+    let mut fake = Fake::default();
+    fake.publish(&root, "a", "1.0.0", "", &[]);
+    let mut state = launcher(&root);
+    add_with_dependencies(&fake, &mut state, "a").unwrap();
+    let noise: String = (0..5000u32).map(|n| format!("{:x}", n.wrapping_mul(2654435761))).collect();
+    let bytes = package(&root, "a", "1.1.0", "", &[("a.txt", &noise)]);
+    let third = bytes.len() / 3 + 1;
+    let (url, seen) = hangs_up(bytes, third);
+    let mut updated = Vec::new();
+    for _ in 0..3 {
+        let source = HttpSource::new(&url, Job::default()).unwrap();
+        updated.push(update_preset(Some(&source), &mut state, "p").unwrap().updated.len());
+    }
+    assert_eq!(updated, [0, 0, 1]);
+    assert_eq!(*seen.lock().unwrap(), ["None".to_string(), format!("Some({third})"), format!("Some({})", 2 * third)]);
+    assert_eq!(fs::read_dir(state.paths.mods_dir.join(".kept")).map_or(0, |d| d.count()), 0);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Play waits for the server without holding the launcher: the player may change the preset meanwhile.
+#[test]
+fn nothing_is_updated_when_the_preset_changed_during_the_download() {
+    let root = temp_root("changed");
+    let mut fake = Fake::default();
+    fake.publish(&root, "a", "1.0.0", "", &[]);
+    fake.publish(&root, "b", "1.0.0", "", &[]);
+    let mut state = launcher(&root);
+    for id in ["a", "b"] {
+        add_with_dependencies(&fake, &mut state, id).unwrap();
+    }
+    fake.publish(&root, "a", "1.1.0", "", &[]);
+    let server = Stuck { fake, pulled: vec![("b", "1.0.0")], stuck: Vec::new(), code: E_SOURCE_TIMEOUT };
+    let found = UpdateCheck::new(&state, "p").unwrap().download(&server).unwrap();
+    let mut other = preset(&state);
+    other.pins.clear();
+    state.store.save(&other).unwrap();
+    // Another download at the same time has a folder of its own.
+    let second = UpdateCheck::new(&state, "p").unwrap().download(&server).unwrap();
+    let report = found.install(&mut state, &[]).unwrap();
+    assert!(report.updated.is_empty() && report.failed.is_empty(), "{report:?}");
+    assert_eq!(report.pulled, ["b"], "a pull holds whatever else changed");
+    assert!(state.library.get("a", Some("1.1.0")).is_none());
+    drop(second);
+    let left = listing(&state.paths.mods_dir);
+    assert!(!left.iter().any(|path| path.starts_with(".download")), "{left:?}");
+    // The next start has the download already.
+    assert_eq!(update_preset(Some(&server), &mut state, "p").unwrap().updated, ["a"]);
+    assert_eq!(server.fake.fetched.borrow().iter().filter(|f| *f == "a 1.1.0").count(), 2);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// One bad release name must not take the good versions of a mod with it.
+#[test]
+fn a_version_this_launcher_cannot_take_does_not_hide_the_others() {
+    let sha = "0".repeat(64);
+    let body = serde_json::json!({"mod_data": {"id": "a", "name": "A mod"}, "versions": [
+        {"version": "1.1.0-RC1", "sha256": sha, "size": 1},
+        {"version": "1.0.0", "sha256": sha, "size": 1, "areas": ["cars"]}]});
+    let (url, _) = serve(move |_| (200, Vec::new(), body.to_string().into_bytes()));
+    let latest = HttpSource::new(&url, Job::default()).unwrap().latest("a").unwrap().unwrap();
+    assert_eq!(latest.version, "1.0.0");
+    assert_eq!((latest.name.as_str(), &latest.areas[..]), ("A mod", &["cars".to_string()][..]));
+}
+
 #[test]
 fn permissions_approved_one_at_a_time_are_not_approved_together() {
     let root = temp_root("one-at-a-time");
@@ -1031,7 +1210,7 @@ fn a_redirect_is_never_followed() {
     let (url, _) = serve(move |path| (302, vec![("Location", format!("{elsewhere}{path}"))], Vec::new()));
     let source = HttpSource::new(&url, Job::default()).unwrap();
     assert_eq!(source.latest("a").unwrap_err().code, E_SOURCE);
-    let v = RemoteVersion { id: "a".into(), version: "1.0.0".into(), sha256: "0".repeat(64), size: 2 };
+    let v = RemoteVersion { id: "a".into(), version: "1.0.0".into(), sha256: "0".repeat(64), size: 2, ..Default::default() };
     let to = temp_root("redirect").join("a");
     assert_eq!(source.fetch(&v, &to).unwrap_err().code, E_SOURCE);
     assert!(!to.exists());

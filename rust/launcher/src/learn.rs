@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use gtcore::launch::{LaunchPlan, ProfileConfig, build_launch_plan, save_dir_for};
 use gtcore::saves::reset_saves;
+use gtcore::settings::write_atomic;
 use gtcore::{CoreError, Manifest, Result};
 use serde::Serialize;
 
@@ -34,10 +35,7 @@ fn fail(path: &Path, error: io::Error) -> CoreError {
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).map_err(|e| fail(folder, e))?;
-    }
-    fs::write(path, bytes).map_err(|e| fail(path, e))
+    write_atomic(path, bytes).map_err(|e| fail(path, e))
 }
 
 /// The plan of a game that runs the lesson's script alone: `source` and `adc` are what the window
@@ -96,12 +94,14 @@ fn read_run(printed: &str, outcome: PlayOutcome) -> LessonRun {
     }
 }
 
-/// How well each passed lesson went: 1 bronze, 2 silver, 3 gold.
+/// How well each passed lesson went: 1 bronze, 2 silver, 3 gold. A damaged file counts as none.
 pub fn medals(data: &Path) -> Result<BTreeMap<String, u8>> {
     let path = data.join("learn.json");
     match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|e| CoreError::new(E_LEARN_IO, format!("{}: {e}", path.display()))),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            eprintln!("{}: {e}", path.display());
+            BTreeMap::new()
+        })),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(error) => Err(fail(&path, error)),
     }
@@ -135,6 +135,17 @@ mod tests {
         );
         let printed = "[mods] gtts-lesson: scripts/main.ts skipped: it uses gtts:cars::x\n";
         assert_eq!(read_run(printed, PlayOutcome::Closed).skipped.as_deref(), Some("it uses gtts:cars::x"));
+    }
+
+    #[test]
+    fn a_damaged_medal_file_counts_as_none_and_is_written_anew() {
+        let data = std::env::temp_dir().join(format!("gtts-medals-cut-{}", std::process::id()));
+        award(&data, "pay", 2).unwrap();
+        fs::write(data.join("learn.json"), "{\n").unwrap();
+        assert!(medals(&data).unwrap().is_empty());
+        award(&data, "tiles", 1).unwrap();
+        assert_eq!(medals(&data).unwrap()["tiles"], 1);
+        fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

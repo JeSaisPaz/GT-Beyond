@@ -193,6 +193,48 @@ fn a_changed_source_recompiles_itself_and_a_changed_header_everything() {
     assert_eq!(temp.objects().len(), 2, "objects of older sources are removed");
 }
 
+/// game_image_glue.c includes race_hooks.c, which is no unit of its own: a release that changes only that one must
+/// still reach the players who have objects from the release before.
+#[test]
+fn a_changed_included_c_file_recompiles_everything() {
+    let temp = Temp::new("included");
+    temp.write("source/sub/hooks.c", "int hook = 1;\n");
+    assert!(temp.build().1);
+    temp.compiled();
+    temp.write("source/sub/hooks.c", "int hook = 2;\n");
+    assert!(temp.build().1);
+    assert_eq!(temp.compiled(), ["a.c", "sub/bad.c"]);
+}
+
+/// build.json names every file the game is made of with its size, for the launcher to check.
+#[test]
+fn the_manifest_lists_the_files_of_the_game_and_no_leftovers_stay() {
+    let temp = Temp::new("files");
+    temp.write("source/data/recip_tables.txt", "tables");
+    temp.write("source/data/game/fonts/a.pgf", "font");
+    temp.write("source/data/run/schemas/patches/a.json", "{}");
+    // What an older release put there and this one no longer has.
+    temp.write("out/builtin/GT.VOL/dropped.adc", "old");
+    temp.write("out/run/dropped.json", "old");
+    let (messages, ok) = temp.build();
+    assert!(ok, "{messages:?}");
+    assert!(!temp.path("out/builtin").exists());
+    assert!(!temp.path("out/run/dropped.json").exists());
+    let manifest: Value = serde_json::from_slice(&fs::read(temp.path("out/build.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["files"],
+        json!({
+            "EBOOT.dec.BIN": "a decrypted executable".len(),
+            "game/fonts/a.pgf": 4,
+            "game/gt_game.bin": object().len(),
+            "game/gt_native": "the host".len(),
+            "game/libav.so": "a library".len(),
+            "recip_tables.txt": 6,
+            "run/schemas/patches/a.json": 2,
+        })
+    );
+}
+
 #[test]
 fn a_truncated_object_is_compiled_again() {
     let temp = Temp::new("cut");

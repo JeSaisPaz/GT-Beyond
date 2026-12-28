@@ -12,7 +12,7 @@ use launcher::integrity::installed_sha;
 use launcher::publish::{self, E_SIGN_IN, Published, Session, Submission};
 use launcher::source::{E_MOD_UNAVAILABLE, E_NO_SERVER, HttpSource, ModSource, RemoteMod};
 use launcher::state::{LauncherState, PermissionPrompt};
-use launcher::update::{Coming, UpdateReport, add_with_dependencies, changeable, plan_add, update_preset_accepting};
+use launcher::update::{Coming, UpdateCheck, UpdateReport, add_with_dependencies, changeable, plan_add, plan_file};
 use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, State};
@@ -102,6 +102,12 @@ pub fn install(state: &mut LauncherState, src: &dyn ModSource, id: &str) -> Resu
     Ok(Added { added, prompt })
 }
 
+/// What installing the package file would bring, for the player to read first. Nothing is installed.
+pub fn file_plan(state: &LauncherState, package: &Path) -> Result<Vec<Coming>> {
+    changeable(&state.active_profile_config()?)?;
+    Ok(vec![plan_file(state, package)?])
+}
+
 /// Puts the package file into the library. The window then turns the mod on, asking first.
 pub fn install_file(state: &mut LauncherState, package: &Path) -> Result<Named> {
     // Refused before anything is unpacked: the Vanilla preset takes no mods.
@@ -186,6 +192,12 @@ pub async fn workshop_prompt(app: AppHandle, ids: Vec<String>) -> Result<Option<
     on_state(app, move |state| next_prompt(state, &ids)).await
 }
 
+/// What the package file at `path` would add, with what it changes.
+#[tauri::command]
+pub async fn workshop_file_plan(app: AppHandle, path: PathBuf) -> Result<Vec<Coming>> {
+    on_state(app, move |state| file_plan(state, &path)).await
+}
+
 #[tauri::command]
 pub async fn workshop_install_file(app: AppHandle, path: PathBuf) -> Result<Named> {
     on_state(app, move |state| install_file(state, &path)).await
@@ -194,11 +206,12 @@ pub async fn workshop_install_file(app: AppHandle, path: PathBuf) -> Result<Name
 /// `accept`: the `(id, version)` of updates that change more and that the player said yes to.
 #[tauri::command]
 pub async fn workshop_update(app: AppHandle, accept: Vec<(String, String)>) -> Result<UpdateReport> {
-    with_server(app, move |state, server| {
-        let preset = state.active_profile.clone();
-        update_preset_accepting(Some(server), state, &preset, &accept)
-    })
-    .await
+    let url = server_url(app.clone()).await?;
+    let job = job(app.clone(), app.state::<Jobs>().start());
+    let check = on_state(app.clone(), |state| UpdateCheck::new(state, &state.active_profile)).await?;
+    // The launcher answers while this waits for the server.
+    let found = blocking(move || check.download(&HttpSource::new(&url, job)?)).await?;
+    on_state(app, move |state| found.install(state, &accept)).await
 }
 
 fn signed<T>(account: &Mutex<Option<(String, Session)>>, url: &str, work: impl FnOnce(&Session) -> Result<T>) -> Result<T> {
@@ -252,6 +265,7 @@ pub async fn workshop_mine(app: AppHandle, account: State<'_, Account>) -> Resul
 mod tests {
     use std::fs;
 
+    use gtcore::launch::E_PROFILE_LOCKED;
     use launcher::state::LauncherPaths;
 
     use super::super::mods::toggle;
@@ -262,6 +276,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             author: "a".into(),
+            publisher: None,
             summary: String::new(),
             latest_version: latest.into(),
             is_unsafe: false,
@@ -285,16 +300,24 @@ mod tests {
             ),
         )
         .unwrap();
+        let call = "gtts:physics::setPhysics";
+        let module = format!("ADCH012\0\x01{}{call}", call.len() as u8 as char);
+        fs::write(source.join("build/adc/main.adc"), module).unwrap();
         let package = root.join("file-mod.gtmod");
         gtcore::package::pack_dir(&source, &package).unwrap();
         let mut state = LauncherState::open(LauncherPaths::new(&root.join("data")), None).unwrap();
 
         // Vanilla takes nothing, and nothing is left behind.
         assert!(install_file(&mut state, &package).is_err());
+        assert_eq!(file_plan(&state, &package).unwrap_err().code, E_PROFILE_LOCKED);
         assert!(state.library.mods.is_empty());
 
         state.create_preset("p", "P", None).unwrap();
         state.select_profile("p").unwrap();
+        let coming = file_plan(&state, &package).unwrap();
+        assert_eq!((coming[0].name.as_str(), coming[0].version.as_str(), &coming[0].areas[..]), ("File Mod", "1.0.0", &["physics".to_string()][..]));
+        assert!(state.library.mods.is_empty());
+        assert!(fs::read_dir(root.join("data")).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')));
         assert_eq!(install_file(&mut state, &package).unwrap().id, "file-mod");
         // Not on until the player says so.
         let prompt = toggle(&mut state, "file-mod", true).unwrap().prompt.unwrap();

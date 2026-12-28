@@ -567,3 +567,94 @@ fn the_volumes_and_the_car_are_kept_and_a_damaged_value_counts_as_none() {
     assert!(!test_paths(&root).state_dir.join("settings.json").exists());
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn settings_that_cannot_be_read_are_set_aside_and_the_launcher_opens() {
+    let root = temp_root("bad-settings");
+    drop(LauncherState::open(test_paths(&root), None).unwrap());
+    let (path, bad) = (root.join("state/settings.json"), root.join("state/settings.json.bad"));
+    // A power cut leaves an empty file, zeros or anything; a newer release leaves members this one does not know.
+    let newer = br#"{"schema":"gt.settings.v3","of_a_newer_release":1}"#;
+    for bytes in [&b""[..], &[0; 4], &[0xff, 0xfe], newer] {
+        fs::write(&path, bytes).unwrap();
+        // A command that only reads leaves the file to the launcher that has the folder.
+        let state = LauncherState::open_read_only(test_paths(&root), None).unwrap();
+        assert_eq!((state.settings, fs::read(&path).unwrap().as_slice()), (Settings::default(), bytes));
+        let mut state = LauncherState::open(test_paths(&root), None).unwrap();
+        assert_eq!(state.settings, Settings::default());
+        assert_eq!((path.exists(), fs::read(&bad).unwrap().as_slice()), (false, bytes));
+        // The game may leave one while the launcher is open.
+        fs::write(&path, bytes).unwrap();
+        state.launch_plan().unwrap();
+        assert!(!path.exists());
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The window does not wait for the game: another preset may be chosen in it meanwhile.
+#[test]
+fn what_the_player_switched_in_the_game_goes_to_the_preset_that_was_played() {
+    let root = temp_root("switched");
+    let mut state = LauncherState::open(test_paths(&root), None).unwrap();
+    let source = write_mod(&root, "small", "", "export function main(): void {}\n");
+    state.install_from_dir(&source).unwrap();
+    for id in ["played", "chosen"] {
+        state.create_preset(id, id, None).unwrap();
+    }
+    state.select_profile("played").unwrap();
+    let plan = state.prepare_play().unwrap();
+    state.select_profile("chosen").unwrap();
+    fs::write(root.join("data/profiles/played/mods.wanted.json"), r#"{"small":true}"#).unwrap();
+    state.after_play("played");
+    assert!(state.store.load("played").unwrap().enabled == ["small"]);
+    assert!(state.store.load("chosen").unwrap().enabled.is_empty());
+    // The game asked to start again: with the preset it had, and with the mod.
+    let again = state.prepare_play_of("played").unwrap();
+    assert_eq!((again.profile_id.as_str(), again.save_dir), ("played", plan.save_dir));
+    assert_eq!((plan.badges.mods.len(), again.badges.mods.len()), (0, 1));
+    assert_eq!(state.active_profile, "chosen");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The disk is full just when the approvals are written.
+#[test]
+fn an_unsafe_mod_is_not_replaced_while_its_approval_cannot_be_taken_back() {
+    let root = temp_root("old-yes");
+    let mut state = LauncherState::open(test_paths(&root), None).unwrap();
+    state.create_preset("p", "P", None).unwrap();
+    state.select_profile("p").unwrap();
+    let source = write_mod(&root, "raw", "unsafe = true\n", "// asked about\n");
+    state.install_from_dir(&source).unwrap();
+    state.respond_permission_prompt("raw", true).unwrap();
+    state.enable_mod("raw").unwrap();
+    fs::write(source.join("scripts/main.ts"), "// never asked about\n").unwrap();
+    let in_the_way = root.join("state").join(format!("grants.tmp-{}", std::process::id()));
+    fs::create_dir(&in_the_way).unwrap();
+    assert!(state.install_from_dir(&source).is_err());
+    drop(state);
+    fs::remove_dir(in_the_way).unwrap();
+    let mut state = LauncherState::open(test_paths(&root), None).unwrap();
+    let installed = fs::read_to_string(root.join("state/mods/raw/0.1.0/scripts/main.ts")).unwrap();
+    assert!(state.launch_plan().is_err() || installed == "// asked about\n", "{installed}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn one_damaged_preset_does_not_hide_the_others() {
+    let root = temp_root("bad-preset");
+    let mut state = LauncherState::open(test_paths(&root), None).unwrap();
+    for id in ["a", "b", "c"] {
+        state.create_preset(id, id, None).unwrap();
+    }
+    fs::write(root.join("state/profiles/b/profile.json"), "").unwrap();
+    let ids: Vec<String> = state.list_profiles().into_iter().map(|p| p.id).collect();
+    assert_eq!(ids, ["vanilla", "a", "c"]);
+    assert_eq!(state.broken_presets(), ["b"]);
+    // Also when it is the one in use: the player can choose another or delete it.
+    assert!(state.select_profile("b").is_err());
+    state.active_profile = "b".to_string();
+    assert!(state.launch_plan().is_err());
+    state.delete_preset("b").unwrap();
+    assert_eq!((state.broken_presets().len(), state.active_profile.as_str()), (0, "vanilla"));
+    let _ = fs::remove_dir_all(root);
+}

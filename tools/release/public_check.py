@@ -7,13 +7,14 @@ output, game screenshots, tokens, private keys or a public IP address.
 
 Without --history it checks the tracked files (the index); with it, every file of every commit
 of every ref. --download checks every file of an unpacked download instead (an AppImage's
-squashfs-root, an installed Windows folder). Findings are read from content; names are a second
-net. Exit code 1 on findings.
+squashfs-root, an installed Windows folder), and that none of our own programs names a folder of
+the building PC. Findings are read from content; names are a second net. Exit code 1 on findings.
 """
 import argparse
 import collections
 import fnmatch
 import hashlib
+import io
 import ipaddress
 import json
 import re
@@ -21,6 +22,7 @@ import struct
 import subprocess
 import sys
 import threading
+import zipfile
 from pathlib import Path
 
 # SHA-256 of the files of the owner's own disc (hashes only; also used by the mod server).
@@ -70,6 +72,18 @@ DOWNLOAD_ALLOW = {
     "ip-address": _THIRD_PARTY,
     "secret": _THIRD_PARTY,
 }
+
+# Our own archive, the game's drawings packed by the host's build: its files are checked in its place,
+# and nothing in it is allowed to be what a rule catches.
+DOWNLOAD_ARCHIVES = ("*game-source/host/*/hdart.zip",)
+
+# What we build ourselves. It must not name a folder of the building PC; the compiler and the system's
+# libraries we carry name their own authors'.
+_OURS = (
+    "usr/bin/*", "usr/lib/libav*", "usr/lib/libsw*", "*game-source/host/*", "gt-*.exe", "gtlauncher.exe",
+    "av*.dll", "sw*.dll",
+)
+HOME_PATH = re.compile(rb"(?:/home/|/Users/|[A-Za-z]:[\\/]Users[\\/])[A-Za-z0-9._-]+[\\/]")
 
 # Libraries under the GPL: a download must not carry them beside the MITNC-1.0 launcher.
 GPL_LIBRARIES = ("libjbig.so*", "libjbig85.so*", "libreadline.so*", "libgdbm.so*")
@@ -307,10 +321,20 @@ def check_download(folder, known_hashes=KNOWN_HASHES):
         if file.is_file() and not file.is_symlink():
             data = file.read_bytes()
             path = file.relative_to(folder).as_posix()
-            found = file_findings(path, data, content_findings(data, known), DOWNLOAD_ALLOW)
             if any(fnmatch.fnmatchcase(file.name, pattern) for pattern in GPL_LIBRARIES):
-                found.append(("gpl-library", "a GPL library"))
-            findings += [(path, *item) for item in found]
+                findings.append((path, "gpl-library", "a GPL library"))
+            ours = any(fnmatch.fnmatchcase(path, pattern) for pattern in _OURS)
+            parts, allow = [(path, data)], DOWNLOAD_ALLOW
+            if any(fnmatch.fnmatchcase(path, pattern) for pattern in DOWNLOAD_ARCHIVES) and zipfile.is_zipfile(file):
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    parts = [(f"{path}!{name}", archive.read(name)) for name in archive.namelist()]
+                allow = {}
+            for name, part in parts:
+                found = file_findings(name, part, content_findings(part, known), allow)
+                home = HOME_PATH.search(part) if ours else None
+                if home:
+                    found.append(("home-path", f"a folder of the building PC: {home.group().decode()}"))
+                findings += [(name, *item) for item in found]
     return findings
 
 

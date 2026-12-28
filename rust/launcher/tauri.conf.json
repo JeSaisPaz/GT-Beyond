@@ -1,6 +1,6 @@
 {
   "productName": "GT Beyond",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "identifier": "io.github.jesaispaz.gtbeyond",
   "build": {
     "frontendDist": "ui/dist"
@@ -21,6 +21,13 @@
     ],
     "security": {
       "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' blob: modicon: http://modicon.localhost car: http://car.localhost"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIyNTdEOEIzRUQ3MEU4NUUKUldSZTZIRHRzOWhYc3NTdm0vTFRXbXFsSEpXOVJqaDYzSTFOcG55ZnJBRXNvc2JXcmhqN1NuaUkK",
+      "endpoints": ["https://raw.githubusercontent.com/JeSaisPaz/GT-Beyond/main/latest.json"],
+      "requireSignedVersion": true
     }
   },
   "bundle": {

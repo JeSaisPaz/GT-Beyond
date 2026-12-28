@@ -36,6 +36,8 @@ ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-pr
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 zstd = { version = "=0.14.5", default-features = false }
 tauri-plugin-opener = "=2.7.3"
+# Without `zip`: our updates are the setup and the AppImage themselves. With `rustls-tls` it takes ring, as ureq does.
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls"] }
 # Pads and menu sound only: no video, so the launcher needs no X11 or Wayland headers.
 sdl3-sys = { version = "=0.7.4", default-features = false, features = [
   "build-from-source-static",
@@ -58,10 +60,12 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
+tauri = { version = "=2.13.1", features = ["test"] }
 flate2 = "=1.1.11"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

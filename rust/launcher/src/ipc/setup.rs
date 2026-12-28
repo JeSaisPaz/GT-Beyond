@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Instant;
 
 use gtcore::CoreError;
@@ -25,6 +25,7 @@ use super::play::GameExe;
 
 const E_LIST: &str = "E_LIST";
 const E_JOB: &str = "E_JOB";
+const E_JOB_BUSY: &str = "E_JOB_BUSY";
 /// Stands for the list of drive letters, above `C:\` on Windows.
 const DRIVES: &str = "drives:";
 /// Files the browser shows: `.iso`, and the other PSP image formats so the player learns they
@@ -38,7 +39,7 @@ const MOD_EXTENSIONS: [&str; 1] = ["gtmod"];
 pub struct Jobs {
     cancel: Mutex<Arc<AtomicBool>>,
     /// Held by a step that writes into the data folder.
-    writing: Arc<Mutex<()>>,
+    pub(super) writing: Arc<Mutex<()>>,
 }
 
 /// The window's one `LauncherState`, over the data folder. Opening it takes the folder's lock,
@@ -80,7 +81,25 @@ impl Jobs {
         current.clone()
     }
 
-    fn cancel(&self) {
+    /// A flag for a job that no other may run beside; refused while one does. No step writes into the data folder
+    /// until the guard is dropped.
+    pub(super) fn start_alone(&self) -> Result<(Arc<AtomicBool>, MutexGuard<'_, ()>), CoreError> {
+        let busy = || CoreError::new(E_JOB_BUSY, "GT Beyond is still at work");
+        let mut current = self.cancel.lock().unwrap_or_else(PoisonError::into_inner);
+        // Each job holds its flag as long as it runs, and a step told to stop the folder until it has.
+        if Arc::strong_count(&current) > 1 {
+            return Err(busy());
+        }
+        let writing = match self.writing.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(busy()),
+        };
+        *current = Arc::default();
+        Ok((current.clone(), writing))
+    }
+
+    pub(super) fn cancel(&self) {
         self.cancel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).store(true, Ordering::Relaxed);
     }
 }
@@ -139,7 +158,18 @@ pub(super) fn job(app: AppHandle, cancel: Arc<AtomicBool>) -> Job {
 }
 
 pub(super) fn data_dir() -> Result<PathBuf, CoreError> {
-    paths::data_dir().ok_or_else(|| CoreError::new(setup::E_SETUP_IO, "no home folder; set GT_BEYOND_HOME"))
+    paths::data_dir()
+}
+
+/// The answer to `E_DATA_MISSING`: starts the launcher again once the folder is back, or without it when
+/// the player starts `anew` in the default place.
+#[tauri::command]
+pub fn reopen_data(app: AppHandle, anew: bool) -> Result<(), CoreError> {
+    if anew {
+        paths::forget_moved()?;
+    }
+    data_dir()?;
+    app.restart()
 }
 
 /// The folders and disc images in `path` (the home folder for ""), "up" first; zip files with

@@ -1,12 +1,12 @@
 //! Play from the home screen, and the log of a game that crashed.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use gtcore::CoreError;
 use launcher::play::{E_PLAY_BUSY, PadCtl, PlayOutcome, WindowCtl, play as run_game};
 use launcher::setup::Stage;
-use launcher::update::{UpdateReport, update_before_play};
+use launcher::update::{UpdateCheck, UpdateReport};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_opener::OpenerExt;
@@ -55,7 +55,18 @@ impl WindowCtl for Window {
 
 /// One game from this window at a time: held while it runs.
 #[derive(Default)]
-pub struct Playing(pub(super) Mutex<()>);
+pub struct Playing(Mutex<()>);
+
+impl Playing {
+    /// Held while a game runs from this window, or while none may start.
+    pub(super) fn begin(&self) -> Result<MutexGuard<'_, ()>, CoreError> {
+        match self.0.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(CoreError::new(E_PLAY_BUSY, "the game is already running")),
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub struct Played {
@@ -71,36 +82,36 @@ pub struct Played {
 pub async fn play(app: AppHandle, window: WebviewWindow, without_mods: bool) -> Result<Played, CoreError> {
     tauri::async_runtime::spawn_blocking(move || {
         let playing = app.state::<Playing>();
-        let _one = match playing.0.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                return Err(CoreError::new(E_PLAY_BUSY, "the game is already running"));
-            }
-        };
+        let _one = playing.begin()?;
         let cars = app.state::<Cars>();
         let _not_drawing = cars.pause();
         let data = data_dir()?;
         // The launcher is not locked while the game runs: other commands still answer.
         let launcher = app.state::<Launcher>();
-        let (update, mut plan) = launcher.with(&data, |state| {
+        let (preset, check) = launcher.with(&data, |state| {
+            // Another one may be chosen while the game runs; this one is the game's to the end.
+            let preset = state.active_profile.clone();
             state.paths.game_exe.clone_from(&app.state::<GameExe>().0);
-            // Whatever goes wrong with the update, the game starts.
-            let update = if state.server.is_empty() || without_mods {
-                None
-            } else {
-                update_before_play(&state.server.clone(), state)
-                    .inspect_err(|e| eprintln!("gt-beyond: mods were not updated: {e}"))
-                    .ok()
-            };
-            let plan = if without_mods { state.prepare_play_without_mods()? } else { state.prepare_play()? };
+            let updates = !state.server.is_empty() && !without_mods;
+            let check = updates.then(|| (state.server.clone(), UpdateCheck::new(state, &preset)));
+            Ok((preset, check))
+        })?;
+        // Whatever goes wrong with the update, the game starts.
+        let failed = |e: &CoreError| eprintln!("gt-beyond: mods were not updated: {e}");
+        // Nor is it locked while this waits for the mod server.
+        let found = check.and_then(|(url, check)| {
+            check.and_then(|check| check.download_before_play(&url)).inspect_err(failed).ok()
+        });
+        let (update, mut plan) = launcher.with(&data, |state| {
+            let update = found.and_then(|found| found.install(state, &[]).inspect_err(failed).ok());
+            let plan = if without_mods { state.prepare_play_without_mods()? } else { state.prepare_play_of(&preset)? };
             Ok((update, plan))
         })?;
         loop {
             let outcome = run_game(&plan, &Pads(app.clone()), &Window(window.clone()))?;
             let next = launcher.with(&data, |state| {
-                state.after_play();
-                Ok(if outcome == PlayOutcome::Again { Some(state.prepare_play()?) } else { None })
+                state.after_play(&preset);
+                Ok(if outcome == PlayOutcome::Again { Some(state.prepare_play_of(&preset)?) } else { None })
             })?;
             match next {
                 Some(again) => plan = again,

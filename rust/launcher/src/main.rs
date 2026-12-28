@@ -289,7 +289,7 @@ impl WindowCtl for NoScreen {
 
 /// Copy the disc's data into `data`, or the default data folder, and convert its art.
 fn setup(iso: &std::path::Path, data: Option<PathBuf>) -> std::result::Result<(), String> {
-    let data = data.or_else(paths::data_dir).ok_or("no home folder; set GT_BEYOND_HOME")?;
+    let data = data.map_or_else(paths::data_dir, Ok).map_err(|e| e.to_string())?;
     // Released on return, before the profile commands open the launcher with its own lock.
     let _lock = lock_data_dir(&data).map_err(|e| e.to_string())?;
     let job = |what: &'static str| {
@@ -309,7 +309,7 @@ fn setup(iso: &std::path::Path, data: Option<PathBuf>) -> std::result::Result<()
 
 /// Build the game in `data`, or the default data folder, unless the current build stands.
 fn build(builder: Option<PathBuf>, data: Option<PathBuf>) -> std::result::Result<(), String> {
-    let data = data.or_else(paths::data_dir).ok_or("no home folder; set GT_BEYOND_HOME")?;
+    let data = data.map_or_else(paths::data_dir, Ok).map_err(|e| e.to_string())?;
     let _lock = lock_data_dir(&data).map_err(|e| e.to_string())?;
     let program = match builder {
         Some(program) => program,

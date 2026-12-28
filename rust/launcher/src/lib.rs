@@ -12,6 +12,7 @@ pub mod paths;
 pub mod play;
 pub mod portrait;
 pub mod publish;
+pub mod self_update;
 pub mod setup;
 pub mod share;
 pub mod source;

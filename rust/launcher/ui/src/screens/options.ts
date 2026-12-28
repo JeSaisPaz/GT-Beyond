@@ -81,6 +81,15 @@ function explain(target: HTMLElement, about: string): void {
   target.addEventListener("focus", () => say(about ? t(lang, about) : ""));
 }
 
+/** The setting's name over its box, which a screen reader hears as name and value. */
+function labelled(box: HTMLElement, name: string, value: HTMLButtonElement): void {
+  const label = element("span", "field-name", t(lang, name));
+  label.id = `name.${name}`;
+  value.id = `value.${name}`;
+  value.setAttribute("aria-labelledby", `${label.id} ${value.id}`);
+  box.append(label, value);
+}
+
 /** A setting: its name over a box with the value and the arrow that opens the list. */
 function field<T>(
   name: string,
@@ -91,7 +100,6 @@ function field<T>(
   disabled = false,
 ): HTMLElement {
   const box = element("div", "field");
-  box.append(element("span", "field-name", t(lang, name)));
   const value = button("field-box", name, "");
   value.append(element("span", "field-value", choices.find((c) => c.value === current)?.label ?? ""), element("span", "arrow"));
   if (disabled) value.setAttribute("aria-disabled", "true");
@@ -101,7 +109,7 @@ function field<T>(
     const chosen = await dropdown(value, choices, current);
     if (chosen !== null && chosen !== current) await apply(() => change(chosen));
   });
-  box.append(value);
+  labelled(box, name, value);
   return box;
 }
 
@@ -224,7 +232,7 @@ function volumeField(which: "music" | "menu"): HTMLElement {
     const chosen = await dropdown(value, choices, now[which], (percent) => void hear(percent, false));
     await apply(() => hear(chosen ?? now[which], true));
   });
-  box.append(element("span", "field-name", t(lang, name)), value);
+  labelled(box, name, value);
   return box;
 }
 
@@ -239,7 +247,7 @@ function carField(): HTMLElement {
     sessionStorage.setItem("cars.from", "/options.html");
     location.replace("/cars.html");
   });
-  box.append(element("span", "field-name", t(lang, "options.car")), value);
+  labelled(box, "options.car", value);
   return box;
 }
 
@@ -252,8 +260,14 @@ function cardField(): HTMLElement {
   explain(value, "options.about.card");
   value.addEventListener("click", async () => {
     if (!options.enhanced) return say(t(lang, "options.about.card"));
+    // Asked for already: one list opens when the answer is there.
+    if (value.getAttribute("aria-busy") === "true") return;
+    value.setAttribute("aria-busy", "true");
     say(t(lang, "options.card.looking"));
     const found = await (cards ??= graphicsCards().catch(() => []));
+    value.removeAttribute("aria-busy");
+    // Another tab was chosen meanwhile.
+    if (!value.isConnected) return;
     say(t(lang, "options.about.card"));
     // A stored card that is not in the computer now stays to be seen.
     const names = [...new Set([...found, options.graphics_card].filter(Boolean))];
@@ -261,7 +275,7 @@ function cardField(): HTMLElement {
     const chosen = await dropdown(value, choices, options.graphics_card);
     if (chosen !== null && chosen !== options.graphics_card) await apply(() => setOption({ setting: "graphics_card", value: chosen }));
   });
-  box.append(element("span", "field-name", t(lang, "options.card")), value);
+  labelled(box, "options.card", value);
   return box;
 }
 
@@ -278,7 +292,7 @@ function packField(): HTMLElement {
     const picked = await pickFile({ lang, title: "options.hd.choose", start, pack: true });
     if (picked) await apply(() => setOption({ setting: "hd_textures", value: picked.path }));
   });
-  box.append(element("span", "field-name", t(lang, "options.hd")), value);
+  labelled(box, "options.hd", value);
   if (options.hd_textures) {
     const remove = button("plain", "options.hd.remove", t(lang, "options.hd.remove"));
     remove.addEventListener("click", () => apply(() => setOption({ setting: "hd_textures", value: "" })));
@@ -308,7 +322,7 @@ function serverField(): HTMLElement {
       }
     });
   });
-  box.append(element("span", "field-name", t(lang, "options.server")), value);
+  labelled(box, "options.server", value);
   return box;
 }
 
@@ -330,6 +344,8 @@ function pspText(name: string): string {
 /** The PSP button as its own face shows it. */
 function pspName(name: string): HTMLElement {
   const cell = element("span", "psp-button");
+  cell.id = `psp.${name}`;
+  cell.setAttribute("aria-label", pspText(name));
   const shape = SHAPES[name];
   // Constants of this file only.
   if (shape) cell.innerHTML = shape;
@@ -346,6 +362,9 @@ function chips(sources: Source[]): HTMLElement[] {
 function cell(binding: Binding, device: "keys" | "pads"): HTMLButtonElement {
   const made = button("bind", `options.controls.${device === "keys" ? "keyboard" : "pad"}`, "");
   made.dataset.id = `bind.${binding.button}.${device}`;
+  made.id = made.dataset.id;
+  // The PSP button, the column and what is set.
+  made.setAttribute("aria-labelledby", `psp.${binding.button} column.${device} ${made.id}`);
   made.append(...chips(binding[device]));
   explain(made, "options.controls.about");
   made.addEventListener("click", async () => {
@@ -423,10 +442,15 @@ function controlsTab(): HTMLElement[] {
     return [section("options.section.controls", problem, reset)];
   }
   const table = element("div", "bindings");
+  const column = (id: string, key: string) => {
+    const head = element("span", "column", t(lang, key));
+    head.id = id;
+    return head;
+  };
   table.append(
     element("span", "column", t(lang, "options.controls.button")),
-    element("span", "column", t(lang, "options.controls.keyboard")),
-    element("span", "column", t(lang, "options.controls.pad")),
+    column("column.keys", "options.controls.keyboard"),
+    column("column.pads", "options.controls.pad"),
   );
   // The triggers are pedals while no button has them (runtime/platform/input.cpp).
   for (const [action, trigger] of [["options.accelerate", "PadRightTrigger"], ["options.brake", "PadLeftTrigger"]] as const) {
@@ -462,6 +486,7 @@ const MOVE_PROBLEMS: Record<string, string> = {
   E_MOVE_DEST: "options.move.dest",
   E_MOVE_SPACE: "options.move.space",
   E_PLAY_BUSY: "options.move.playing",
+  E_SETUP_BUSY: "options.move.busy",
   E_MOVE_FORCED: "options.move.forced",
   E_CANCELLED: "options.move.cancelled",
 };
@@ -506,8 +531,12 @@ function foldersTab(): HTMLElement[] {
     const open = button("plain", name, t(lang, "options.open"));
     open.dataset.id = `open.${which}`;
     explain(open, "");
+    const label = element("span", "field-name", t(lang, name));
+    label.id = `name.${name}`;
+    open.id = `open.${which}`;
+    open.setAttribute("aria-labelledby", `${label.id} ${open.id}`);
     open.addEventListener("click", () => openFolder(which).catch((error: CoreError) => say(problem(lang, error), true)));
-    made.append(element("span", "field-name", t(lang, name)), element("span", "path", path), open);
+    made.append(label, element("span", "path", path), open);
     if (which === "data") {
       const moving = button("plain", "options.move", t(lang, "options.move"));
       if (!options.movable) moving.setAttribute("aria-disabled", "true");

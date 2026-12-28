@@ -341,3 +341,45 @@ fn switches_of_a_game_whose_end_nobody_saw_count_at_the_next_start() {
     assert!(!state.active_profile_config().unwrap().enabled.contains(&id));
     assert!(!root.join("profiles/p/mods.wanted.json").exists());
 }
+
+/// The launcher crashes during a race: the game goes on and still has the save to itself.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_game_that_outlives_its_launcher_keeps_the_save_to_itself() {
+    let _one = one();
+    let root = root("outlives");
+    let game = fake_game(&root, r#"echo $$ >"$d/pid"; while [ ! -e "$d/stop" ]; do sleep 0.05; done; : >"$d/ended""#);
+    let wait_for = |name: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !fs::read(root.join(name)).is_ok_and(|text| name == "ended" || text.ends_with(b"\n")) {
+            assert!(Instant::now() < end, "no {name}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let mut launcher = Command::new(env!("CARGO_BIN_EXE_gtlauncher"))
+        .args(["--state-dir", root.join("state").to_str().unwrap(), "--data-root", root.to_str().unwrap()])
+        .args(["--standard-memstick", root.join("memstick").to_str().unwrap()])
+        .args(["--server", "", "--executable", game.to_str().unwrap(), "--launch"])
+        .spawn()
+        .unwrap();
+    wait_for("pid");
+    launcher.kill().unwrap();
+    launcher.wait().unwrap();
+
+    let mut again = open(&root, &game);
+    let screen = Screen::new(&root);
+    assert_eq!(again.play(&screen, &screen).unwrap_err().code, E_PLAY_BUSY);
+    let psp = root.join("psp/UCES01245-GAMEDAT");
+    fs::create_dir_all(&psp).unwrap();
+    fs::write(psp.join("PARAM.SFO"), "sfo").unwrap();
+    assert_eq!(again.import_saves(&root.join("psp")).unwrap_err().code, E_PLAY_BUSY);
+
+    fs::write(root.join("stop"), "").unwrap();
+    wait_for("ended");
+    // The process ends a moment after its last word.
+    let end = Instant::now() + Duration::from_secs(10);
+    while again.import_saves(&root.join("psp")).is_err() {
+        assert!(Instant::now() < end, "still busy");
+        thread::sleep(Duration::from_millis(10));
+    }
+}

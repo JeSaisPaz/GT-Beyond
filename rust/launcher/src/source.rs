@@ -2,13 +2,14 @@
 //! the caller (`update`), and `HttpSource` bounds what it reads.
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use gtcore::job::Job;
+use gtcore::manifest::{compare_versions, is_release_version};
 use gtcore::{CoreError, Result};
 use serde::Deserialize;
 use ureq::tls::{TlsConfig, TlsProvider};
@@ -22,6 +23,8 @@ pub const E_CHECKSUM: &str = "E_CHECKSUM";
 pub const E_MOD_UNAVAILABLE: &str = "E_MOD_UNAVAILABLE";
 pub const E_NO_SERVER: &str = "E_NO_SERVER";
 pub const E_SOURCE_TIMEOUT: &str = "E_SOURCE_TIMEOUT";
+/// The server wants to be asked again later.
+pub const E_SOURCE_BUSY: &str = "E_SOURCE_BUSY";
 /// How long the update before Play may take in all. Downloads the player asks
 /// for have no such limit; they can be cancelled.
 pub const PLAY_UPDATE_DEADLINE: Duration = Duration::from_secs(60);
@@ -36,12 +39,16 @@ const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 /// waits longer either.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct RemoteVersion {
     pub id: String,
     pub version: String,
     pub sha256: String,
     pub size: u64,
+    /// The mod's name and what this version changes, for the player to read before it is here; empty when the
+    /// server does not say.
+    pub name: String,
+    pub areas: Vec<String>,
 }
 
 /// The largest picture of a mod that is shown.
@@ -53,6 +60,9 @@ pub struct RemoteMod {
     pub id: String,
     pub name: String,
     pub author: String,
+    /// The GitHub name of the account it belongs to; `author` is whatever the mod says. `None` from an older server.
+    #[serde(default)]
+    pub publisher: Option<String>,
     #[serde(default)]
     pub summary: String,
     pub latest_version: String,
@@ -84,7 +94,8 @@ pub trait ModSource {
     fn listing(&self, id: &str) -> Result<(Option<RemoteVersion>, Vec<String>)> {
         Ok((self.latest(id)?, Vec::new()))
     }
-    /// Write the package of `v` to `to`.
+    /// Write the package of `v` to `to`. When the server stops answering, what has arrived may stay beside it as
+    /// `.part`; the next call with the same two goes on from there.
     fn fetch(&self, v: &RemoteVersion, to: &Path) -> Result<()>;
 }
 
@@ -111,7 +122,15 @@ impl ModSource for NoServer {
 
 #[derive(Deserialize)]
 struct ModDetail {
+    #[serde(default)]
+    mod_data: ModName,
     versions: Vec<VersionInfo>,
+}
+
+#[derive(Default, Deserialize)]
+struct ModName {
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +141,8 @@ struct VersionInfo {
     /// Taken back by the server: not offered, and switched off where it is installed.
     #[serde(default)]
     pulled: bool,
+    #[serde(default)]
+    areas: Option<Vec<String>>,
 }
 
 /// The `repo-server` HTTP API. HTTPS only, except to 127.0.0.1; redirects are
@@ -136,7 +157,8 @@ pub struct HttpSource {
 
 /// What the thread of a request sends back.
 enum Piece {
-    Status(u16),
+    /// The status, and for a 206 whether it goes on at the byte asked for.
+    Status(u16, bool),
     Data(Vec<u8>),
     End,
     Failed(String),
@@ -152,6 +174,11 @@ fn refused(message: impl Into<String>) -> CoreError {
 
 fn understood<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(bytes).map_err(|e| refused(format!("the mod server's answer is not understood: {e}")))
+}
+
+/// Whether asking again later may bring what is missing: what has arrived until then is worth keeping.
+pub(crate) fn interrupted(e: &CoreError) -> bool {
+    [E_SOURCE_OFFLINE, E_SOURCE_TIMEOUT, E_SOURCE_BUSY].contains(&e.code.as_str())
 }
 
 /// `text` as one part of a URL.
@@ -215,12 +242,15 @@ impl HttpSource {
         Ok(())
     }
 
-    /// `GET <base>/<path>`, each piece of a `200` body handed to `sink`; false
-    /// for `404`. The request runs on a thread of its own, so that a cancel and
+    /// `GET <base>/<path>` from byte `from` on, each piece of the body handed to `sink` with where it belongs: a
+    /// server may start over at 0. False for `404`. The request runs on a thread of its own, so that a cancel and
     /// the deadline never wait for the server.
-    fn get(&self, path: &str, mut sink: impl FnMut(&[u8]) -> Result<()>) -> Result<bool> {
+    fn get(&self, path: &str, from: u64, mut sink: impl FnMut(u64, &[u8]) -> Result<()>) -> Result<bool> {
         self.check()?;
-        let request = self.agent.get(format!("{}/{path}", self.base));
+        let mut request = self.agent.get(format!("{}/{path}", self.base));
+        if from > 0 {
+            request = request.header("range", format!("bytes={from}-"));
+        }
         let (send, receive) = mpsc::sync_channel(4);
         std::thread::spawn(move || {
             let mut response = match request.call() {
@@ -228,7 +258,9 @@ impl HttpSource {
                 Err(e) => return drop(send.send(Piece::Failed(e.to_string()))),
             };
             let status = response.status().as_u16();
-            if send.send(Piece::Status(status)).is_err() || status != 200 {
+            let range = response.headers().get("content-range").and_then(|v| v.to_str().ok());
+            let goes_on = range.is_some_and(|range| range.starts_with(&format!("bytes {from}-")));
+            if send.send(Piece::Status(status, goes_on)).is_err() || !matches!(status, 200 | 206) {
                 return;
             }
             let mut reader = response.body_mut().as_reader();
@@ -246,13 +278,22 @@ impl HttpSource {
                 }
             }
         });
+        let mut at = 0;
         loop {
             self.check()?;
             match receive.recv_timeout(Duration::from_millis(50)) {
-                Ok(Piece::Status(200)) | Err(RecvTimeoutError::Timeout) => {}
-                Ok(Piece::Status(404)) => return Ok(false),
-                Ok(Piece::Status(status)) => return Err(refused(format!("the mod server answered {status}"))),
-                Ok(Piece::Data(data)) => sink(&data)?,
+                Ok(Piece::Status(200, _)) | Err(RecvTimeoutError::Timeout) => {}
+                Ok(Piece::Status(206, true)) => at = from,
+                Ok(Piece::Status(404, _)) => return Ok(false),
+                Ok(Piece::Status(status @ (429 | 503), _)) => {
+                    let message = format!("the mod server is busy ({status}); try again later");
+                    return Err(CoreError::new(E_SOURCE_BUSY, message));
+                }
+                Ok(Piece::Status(status, _)) => return Err(refused(format!("the mod server answered {status}"))),
+                Ok(Piece::Data(data)) => {
+                    sink(at, &data)?;
+                    at += data.len() as u64;
+                }
                 Ok(Piece::End) => return Ok(true),
                 Ok(Piece::Failed(e)) => {
                     self.check()?;
@@ -266,7 +307,7 @@ impl HttpSource {
     /// The whole body of `GET <base>/<path>`, at most `max` bytes; `None` for `404`.
     fn body(&self, path: &str, max: u64) -> Result<Option<Vec<u8>>> {
         let mut bytes = Vec::new();
-        let found = self.get(path, |piece| {
+        let found = self.get(path, 0, |_, piece| {
             if bytes.len() as u64 + piece.len() as u64 > max {
                 return Err(refused("the mod server's answer is too large"));
             }
@@ -343,11 +384,20 @@ impl HttpSource {
         let Some(bytes) = self.body(&format!("mods/{}", percent_encode(id)), MAX_METADATA_BYTES)? else {
             return Ok(Vec::new());
         };
-        let detail: ModDetail = understood(&bytes)?;
-        Ok(detail
-            .versions
+        let ModDetail { mod_data: ModName { name }, versions } = understood(&bytes)?;
+        Ok(versions
             .into_iter()
-            .map(|v| (RemoteVersion { id: id.to_string(), version: v.version, sha256: v.sha256, size: v.size }, v.pulled))
+            .map(|v| {
+                let version = RemoteVersion {
+                    id: id.to_string(),
+                    version: v.version,
+                    sha256: v.sha256,
+                    size: v.size,
+                    name: name.clone(),
+                    areas: v.areas.unwrap_or_default(),
+                };
+                (version, v.pulled)
+            })
             .collect())
     }
 }
@@ -368,9 +418,10 @@ impl ModSource for HttpSource {
         let (pulled, offered): (Vec<_>, Vec<_>) = self.versions(id)?.into_iter().partition(|(_, pulled)| *pulled);
         let latest = offered
             .into_iter()
-            .filter_map(|(v, _)| Some((semver::Version::parse(&v.version).ok()?, v)))
-            .max_by(|a, b| a.0.cmp(&b.0))
-            .map(|(_, v)| v);
+            .map(|(v, _)| v)
+            // An older server took versions no launcher does: they must not stand before the good ones.
+            .filter(|v| is_release_version(&v.version))
+            .max_by(|a, b| compare_versions(&a.version, &b.version));
         Ok((latest, pulled.into_iter().map(|(v, _)| v.version).collect()))
     }
 
@@ -384,14 +435,22 @@ impl ModSource for HttpSource {
         let io = |e: std::io::Error| CoreError::new(E_SOURCE, format!("{}: {e}", part.display()));
         let limit = v.size.min(MAX_PACKAGE_BYTES);
         let result = (|| {
-            let mut file = File::create(&part).map_err(io)?;
-            let mut done = 0u64;
-            let found = self.get(&format!("mods/{}/{}/download", v.id, v.version), |piece| {
-                done += piece.len() as u64;
+            let mut file = File::options().create(true).truncate(false).write(true).open(&part).map_err(io)?;
+            let there = file.metadata().map_err(io)?.len();
+            // As much as announced and still not taken: it is not what it should be.
+            let from = if there < limit { there } else { 0 };
+            let mut end = u64::MAX;
+            let found = self.get(&format!("mods/{}/{}/download", v.id, v.version), from, |at, piece| {
+                if at != end {
+                    // The first piece: behind what is there, or from the start.
+                    file.set_len(at).and_then(|()| file.seek(SeekFrom::Start(at))).map_err(io)?;
+                }
+                let done = at + piece.len() as u64;
                 if done > limit {
                     return Err(refused(format!("'{}' {} is larger than announced", v.id, v.version)));
                 }
                 file.write_all(piece).map_err(io)?;
+                end = done;
                 self.job.report(done, v.size);
                 Ok(())
             })?;
@@ -401,7 +460,7 @@ impl ModSource for HttpSource {
             file.sync_all().map_err(io)?;
             fs::rename(&part, to).map_err(io)
         })();
-        if result.is_err() {
+        if result.as_ref().is_err_and(|e| !interrupted(e)) {
             let _ = fs::remove_file(&part);
         }
         result
@@ -454,7 +513,7 @@ mod tests {
     #[test]
     fn a_trickle_ends_at_the_deadline_or_the_cancel() {
         let url = trickling();
-        let v = RemoteVersion { id: "a".into(), version: "1.0.0".into(), sha256: "0".repeat(64), size: 100_000 };
+        let v = RemoteVersion { id: "a".into(), version: "1.0.0".into(), sha256: "0".repeat(64), size: 100_000, ..Default::default() };
         let to = std::env::temp_dir().join(format!("gtlauncher-trickle-{}", std::process::id()));
         let started = Instant::now();
         let source = HttpSource::new(&url, Job::default()).unwrap().deadline(Duration::from_millis(400));
@@ -481,7 +540,7 @@ mod tests {
     fn a_silent_server_is_given_up_on_and_cancel_is_heard() {
         assert_eq!(IDLE_TIMEOUT, Duration::from_secs(30));
         let url = stalling();
-        let v = RemoteVersion { id: "a".into(), version: "1.0.0".into(), sha256: "0".repeat(64), size: 100 };
+        let v = RemoteVersion { id: "a".into(), version: "1.0.0".into(), sha256: "0".repeat(64), size: 100, ..Default::default() };
         let to = std::env::temp_dir().join(format!("gtlauncher-stall-{}", std::process::id()));
         let idle = Duration::from_millis(300);
         for cancelled in [false, true] {
@@ -497,7 +556,8 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
             let expected = if cancelled { gtcore::job::E_CANCELLED } else { E_SOURCE_OFFLINE };
             assert_eq!(error.code, expected);
-            assert!(!to.exists() && !to.with_extension("part").exists());
+            // What has arrived is kept for the next try, unless the player wants none of it.
+            assert!(!to.exists() && to.with_extension("part").exists() != cancelled);
             player.join().unwrap();
         }
     }

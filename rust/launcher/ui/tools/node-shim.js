@@ -30,6 +30,8 @@ export function resolve(...parts) {
 export const dirname = (path) => path.slice(0, path.lastIndexOf('/')) || '/';
 export const basename = (path) => path.slice(path.lastIndexOf('/') + 1);
 export const relative = (from, to) => (to.startsWith(`${from}/`) ? to.slice(from.length + 1) : `../${basename(to)}`);
+export const sep = '/';
+export const join = resolve;
 export const fileURLToPath = (url) => decodeURIComponent(new URL(url).pathname);
 
 export function createHash() {

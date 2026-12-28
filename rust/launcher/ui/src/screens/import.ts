@@ -36,12 +36,13 @@ async function choose(): Promise<void> {
     if (!saves.length) return say(t(lang, "import.none"));
     const { active, presets } = await listPresets();
     const name = presets.find((p) => p.id === active)?.name ?? active;
-    const go = await ask(lang, t(lang, "import.into", { name }), saves, [
+    const lines = [...saves, t(lang, "import.replaces", { name })];
+    const go = await ask(lang, t(lang, "import.into", { name }), lines, [
       { value: true, key: "import.confirm" },
       { value: false, key: "close" },
     ]);
     if (!go) return;
-    const count = await busy(lang, importSaves(dir));
+    const count = await busy(lang, importSaves(dir), [], false);
     say(t(lang, "import.done", { count: String(count) }));
     find("[data-leave]").textContent = t(lang, "import.continue");
     find<HTMLElement>("[data-leave]").focus();

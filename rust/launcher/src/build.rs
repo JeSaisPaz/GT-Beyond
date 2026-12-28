@@ -55,6 +55,9 @@ pub struct BuildManifest {
     pub executable: String,
     pub elf: String,
     pub executable_sha256: String,
+    /// The size of every file the build left for the game.
+    #[serde(default)]
+    pub files: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +170,12 @@ fn read_manifest(out: &Path, relative: &str) -> Result<BuildManifest> {
     for file in [&manifest.executable, &manifest.elf] {
         if !inside(out, file)?.is_file() {
             return Err(protocol(format!("{file} was not built")));
+        }
+    }
+    // A virus scanner takes a library, a power cut cuts a file short: built again, not a crash at every Play.
+    for (file, size) in &manifest.files {
+        if !fs::metadata(inside(out, file)?).is_ok_and(|meta| meta.is_file() && meta.len() == *size) {
+            return Err(protocol(format!("{file} is not the file that was built")));
         }
     }
     let sha256 = file_sha256(&inside(out, &manifest.executable)?)

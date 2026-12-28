@@ -4,7 +4,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -165,13 +165,13 @@ fn wait_for_code(listener: &TcpListener, state: &str, job: &Job) -> Result<Strin
             return Err(sign_in_failed("the browser did not come back in time"));
         }
         match listener.accept() {
+            // A browser opens connections ahead that say nothing or end at once: the code comes on another.
             Ok((stream, _)) => {
-                if let Some(code) = answer_browser(stream, state).map_err(sign_in_failed)? {
+                if let Ok(Some(code)) = answer_browser(stream, state) {
                     return Ok(code);
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return Err(sign_in_failed(e)),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
 }
@@ -179,9 +179,9 @@ fn wait_for_code(listener: &TcpListener, state: &str, job: &Job) -> Result<Strin
 /// Reads one request; a code only from `/cb` with our state.
 fn answer_browser(mut stream: TcpStream, state: &str) -> io::Result<Option<String>> {
     stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
     let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line)?;
+    BufReader::new((&stream).take(8192)).read_line(&mut line)?;
     let query = line
         .split_whitespace()
         .nth(1)
@@ -199,11 +199,12 @@ fn answer_browser(mut stream: TcpStream, state: &str) -> io::Result<Option<Strin
         Some(_) => ("200 OK", "You are signed in. Go back to GT Beyond."),
         None => ("404 Not Found", "Nothing here."),
     };
-    write!(
+    // Once the code is here, it does not matter whether the browser still listens.
+    let _ = write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
         text.len()
-    )?;
+    );
     Ok(code)
 }
 
@@ -227,17 +228,17 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The server's reason: its error message, else what its scan found.
+/// The server's reason: what its scan found, with the files, else its error message.
 fn server_said(status: u16, answer: &[u8]) -> String {
     let value: serde_json::Value = serde_json::from_slice(answer).unwrap_or_default();
     let message = value["error"]["message"].as_str().map(str::to_string);
-    let found = value["violations"].as_array().map(|all| {
+    let found = value["scan"]["violations"].as_array().map(|all| {
         all.iter()
             .filter_map(|v| Some(format!("{}: {}", v["path"].as_str()?, v["message"].as_str()?)))
             .collect::<Vec<_>>()
             .join("; ")
     });
-    message.or(found).unwrap_or_else(|| format!("the server answered {status}"))
+    found.filter(|found| !found.is_empty()).or(message).unwrap_or_else(|| format!("the server answered {status}"))
 }
 
 /// What one request carries at most: the Workshop's server stands behind Cloudflare, which passes 100 MB.
@@ -289,4 +290,43 @@ pub fn publish(server: &str, session: &Session, folder: &Path, job: &Job) -> Res
         review_state: review.review_state,
         review_reason: review.review_reason,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A browser opens connections ahead: one that says nothing, one that is reset, one that asks for a picture.
+    #[test]
+    fn connections_that_bring_no_code_do_not_end_the_sign_in() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let browser = std::thread::spawn(move || {
+            let silent = TcpStream::connect(address).unwrap();
+            let mut odd = TcpStream::connect(address).unwrap();
+            odd.write_all(b"\xff\xfe\x00 not a request\n").unwrap();
+            let mut icon = TcpStream::connect(address).unwrap();
+            icon.write_all(b"GET /favicon.ico HTTP/1.1\r\n\r\n").unwrap();
+            let mut back = TcpStream::connect(address).unwrap();
+            back.write_all(b"GET /cb?code=ab%2Ecd&state=mine HTTP/1.1\r\n\r\n").unwrap();
+            // The browser does not wait for the answer.
+            drop(back);
+            silent
+        });
+        let started = Instant::now();
+        assert_eq!(wait_for_code(&listener, "mine", &Job::default()).unwrap(), "ab.cd");
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        drop(browser.join().unwrap());
+    }
+
+    #[test]
+    fn a_refusal_names_the_file_and_the_reason() {
+        // As `repo-server` answers a mod whose texts are damaged.
+        let answer = br#"{"error": {"code": "scan_rejected", "message": "package failed the upload security scan"},
+            "scan": {"ok": false, "violations": [{"path": "texts/en.json", "code": "E_SCAN_TEXTS", "message": "'a' must be a text"}]}}"#;
+        assert_eq!(server_said(422, answer), "texts/en.json: 'a' must be a text");
+        assert_eq!(server_said(409, br#"{"error": {"code": "quota_bytes", "message": "too much"}}"#), "too much");
+        assert_eq!(server_said(502, b"<html>"), "the server answered 502");
+    }
 }

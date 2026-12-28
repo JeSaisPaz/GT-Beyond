@@ -37,8 +37,11 @@ for name in GT-Beyond GT-PSP-Decomp; do
     if [[ -d $here/overlay/$name ]]; then
         cp -R "$here/overlay/$name/." "$out/"
     fi
-    # The PSP toolchain and test host stand under ~/sandbox/relean-tools here; elsewhere they are in the home folder.
-    { grep -rlZ '' "$out" || true; } | xargs -0r sed -i 's###g'
+    # Our PC keeps the PSP toolchain and test host in a folder of their own; elsewhere they are in the home
+    # folder itself. The name is written in two halves, so that this file is not rewritten.
+    ours=sandbox/relean
+    ours+=-tools/
+    { grep -rlZ "$ours" "$out" || true; } | xargs -0r sed -i "s#$ours##g"
     sed -i "s/^members = .*/members = [${members[$name]}]/" "$out/rust/Cargo.toml"
     # The patched resvg is for hdart alone, and only the runtime's repository has both.
     [[ -d $out/rust/hdart ]] || sed -i '/^\[patch\.crates-io\]/,/^resvg = /d' "$out/rust/Cargo.toml"

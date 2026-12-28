@@ -18,7 +18,7 @@ use gtcore::settings::Settings;
 use gtcore::job::Job;
 use gtcore::{CoreError, E_DEP_MISSING, Manifest, Result};
 
-use crate::lock::{DirLock, lock_data_dir};
+use crate::lock::{DirLock, Held, lock_data_dir, lock_game, stay};
 use crate::integrity::{self, installed_sha};
 use crate::play::{PadCtl, PlayOutcome, WindowCtl, play};
 use crate::source::{HttpSource, RemoteVersion};
@@ -241,6 +241,8 @@ pub struct LauncherState {
     pub last_report: Option<InstallReport>,
     /// Held while this launcher may change things; `None` when it only reads.
     lock: Option<DirLock>,
+    /// The player's data folder stays where it is while this lives, also for a reader.
+    _place: Vec<Held>,
 }
 
 impl LauncherState {
@@ -256,6 +258,11 @@ impl LauncherState {
     }
 
     fn load(paths: LauncherPaths, active_profile_override: Option<String>, lock: Option<DirLock>) -> Result<Self> {
+        // First of all: nothing is made in a folder that is just being moved away.
+        let mut place = Vec::new();
+        for dir in [&paths.state_dir, &paths.data_root] {
+            place.extend(stay(dir)?);
+        }
         let profiles_root = paths.state_dir.join("profiles");
         fs::create_dir_all(&profiles_root)
             .map_err(|e| CoreError::new(E_LAUNCHER_IO, format!("{}: {e}", paths.state_dir.display())))?;
@@ -263,12 +270,7 @@ impl LauncherState {
             fs::create_dir_all(&paths.mods_dir)
                 .map_err(|e| CoreError::new(E_LAUNCHER_IO, format!("{}: {e}", paths.mods_dir.display())))?;
         }
-        let settings_path = paths.state_dir.join("settings.json");
-        let settings = if settings_path.is_file() {
-            Settings::load(&settings_path)?
-        } else {
-            Settings::default()
-        };
+        let settings = Settings::load_or_default(&paths.state_dir.join("settings.json"), lock.is_some())?;
         let grants_path = paths.state_dir.join("grants.json");
         let grants = if grants_path.is_file() {
             serde_json::from_str::<PermissionBook>(
@@ -314,6 +316,7 @@ impl LauncherState {
             pending_prompt: None,
             last_report: None,
             lock,
+            _place: place,
         };
         state.refresh_mods();
         Ok(state)
@@ -375,7 +378,9 @@ impl LauncherState {
     }
 
     /// Import the PSP or PPSSPP saves in `dir` into the active preset's save.
+    /// Refused while a game runs, also one that outlived its launcher: it would write over them.
     pub fn import_saves(&mut self, dir: &Path) -> Result<usize> {
+        let _no_game = lock_game(&self.paths.data_root.join("logs"))?;
         let preset = self.active_profile_config()?.id;
         import_saves(&find_psp_saves(dir)?, &self.save_root(&preset)?, &self.backup_dir(&preset))
     }
@@ -441,6 +446,12 @@ impl LauncherState {
         let mut profiles = vec![self.store.load(VANILLA_ID).expect("Vanilla always loads")];
         profiles.extend(self.store.list().unwrap_or_default().into_iter().filter(|p| p.id != VANILLA_ID));
         profiles
+    }
+
+    /// The presets whose file cannot be read, by their id.
+    pub fn broken_presets(&self) -> Vec<String> {
+        let all = self.store.list_all().unwrap_or_default();
+        all.into_iter().filter(|(id, profile)| id != VANILLA_ID && profile.is_err()).map(|(id, _)| id).collect()
     }
 
     pub fn save_settings(&mut self, settings: Settings) -> Result<()> {
@@ -551,6 +562,9 @@ impl LauncherState {
         let staging = self.paths.mods_dir.join(format!(".install-{}-{}", manifest.id, std::process::id()));
         let _ = fs::remove_dir_all(&staging);
         Self::copy_tree(source, &staging)?;
+        // Before anything is replaced: the player's yes was for what is installed now.
+        self.forget_grant(&manifest.id);
+        self.save_grants()?;
         // What is installed now did not come from a package.
         let _ = fs::remove_file(id_dir.join(format!("{}.sha256", manifest.version)));
         fs::create_dir_all(&id_dir)
@@ -567,8 +581,6 @@ impl LauncherState {
         if requires_prompt {
             self.pending_prompt = Some(PermissionPrompt::for_mod(&installed_manifest));
         }
-        self.forget_grant(&installed_manifest.id);
-        self.save_grants()?;
         let result = InstallResult {
             mod_id: installed_manifest.id.clone(),
             name: installed_manifest.name.clone(),
@@ -781,10 +793,7 @@ impl LauncherState {
 
     fn plan(&mut self, with_mods: bool) -> Result<LaunchPlan> {
         // The game's own Options screen writes the file too.
-        let settings_path = self.paths.state_dir.join("settings.json");
-        if settings_path.is_file() {
-            self.settings = Settings::load(&settings_path)?;
-        }
+        self.settings = Settings::load_or_default(&self.paths.state_dir.join("settings.json"), self.lock.is_some())?;
         let mut profile = self.active_profile_config()?;
         let preset = profile.clone();
         // Decided by the preset as it is: its save stays the one the game uses.
@@ -890,10 +899,11 @@ impl LauncherState {
 
     /// Start the game with the active preset and wait for it.
     pub fn play(&mut self, pads: &dyn PadCtl, window: &dyn WindowCtl) -> Result<PlayOutcome> {
+        let preset = self.active_profile.clone();
         loop {
             let plan = self.prepare_play()?;
             let outcome = play(&plan, pads, window)?;
-            self.after_play();
+            self.after_play(&preset);
             if outcome != PlayOutcome::Again {
                 return Ok(outcome);
             }
@@ -903,6 +913,19 @@ impl LauncherState {
     /// The plan of a game about to start.
     pub fn prepare_play(&mut self) -> Result<LaunchPlan> {
         self.prepare(true)
+    }
+
+    /// The same for `preset`, whichever is chosen now: a game that starts again plays the one it had.
+    pub fn prepare_play_of(&mut self, preset: &str) -> Result<LaunchPlan> {
+        self.as_preset(preset, |state| state.prepare(true))
+    }
+
+    /// Runs `work` with `preset` as the active one; the player's choice stays.
+    fn as_preset<T>(&mut self, preset: &str, work: impl FnOnce(&mut Self) -> T) -> T {
+        let chosen = std::mem::replace(&mut self.active_profile, preset.to_string());
+        let done = work(self);
+        self.active_profile = chosen;
+        done
     }
 
     /// The active preset with its mods left out and its save kept: after a crash, to tell the
@@ -930,9 +953,10 @@ impl LauncherState {
         self.plan(with_mods)
     }
 
-    /// Read back the settings and the mods, which the player may have changed in the game.
-    pub fn after_play(&mut self) {
-        self.take_switches();
+    /// Read back the settings and the mods of `played`, which the player may have changed in the game.
+    /// Another preset may have been chosen in the window meanwhile.
+    pub fn after_play(&mut self, played: &str) {
+        self.as_preset(played, Self::take_switches);
         let path = self.paths.state_dir.join("settings.json");
         if path.is_file() {
             // The race was run either way: an unreadable file leaves the settings as they were.

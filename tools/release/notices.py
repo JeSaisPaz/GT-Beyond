@@ -2,7 +2,7 @@
 """Writes the third-party notices that travel with a launcher download: THIRD_PARTY.md, the
 licence files of every crate linked into the launcher, of SDL and the launcher's fonts, and the
 files named after OUT (Zig, the game's fonts, FFmpeg). TypeScript's own two are added: the lessons run it.
-The game's host links one crate, hdart, and what that needs.
+The download also carries gt-build, and the game's host links one crate, hdart, each with what it needs.
 
     notices.py OUT [LICENCE_FILE...]
 """
@@ -20,7 +20,7 @@ def licence_files(folder):
 
 
 def linked_crates():
-    """The packages the launcher links: its normal dependencies, transitively."""
+    """The packages the download's programs link: their normal dependencies, transitively."""
     out = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked", "--manifest-path", str(ROOT / "rust/Cargo.toml")],
         check=True,
@@ -29,7 +29,7 @@ def linked_crates():
     data = json.loads(out)
     packages = {p["id"]: p for p in data["packages"]}
     nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
-    todo = [i for i, p in packages.items() if p["name"] in ("launcher", "hdart")]
+    todo = [i for i, p in packages.items() if p["name"] in ("launcher", "gt-build", "hdart")]
     seen = set()
     while todo:
         current = todo.pop()
