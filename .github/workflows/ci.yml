@@ -27,7 +27,7 @@ jobs:
       - name: Screen tests
         run: npm test --prefix rust/launcher/ui --if-present
       - name: Rust tests
-        run: cargo test --locked --manifest-path rust/Cargo.toml -p gtcore -p gt-build -p launcher
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p gtcore -p workshop-client -p gt-build -p launcher
       - name: Nothing unpublishable
         run: |
           python3 tools/release/public_check.py

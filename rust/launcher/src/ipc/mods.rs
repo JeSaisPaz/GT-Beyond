@@ -5,12 +5,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gtcore::launch::{BUILTIN_MODS, VANILLA_ID, select, valid_profile_id};
-use gtcore::resolver::{ClashKind, find_clashes};
+use gtcore::resolver::{ClashKind, Replaced, find_clashes, find_overlaps};
 use gtcore::saves::find_psp_saves;
 use gtcore::{CoreError, Manifest, Result};
 use launcher::setup::{SetupState, Stage};
 use launcher::share::{apply_share, encode_share, plan_share};
-use launcher::source::{HttpSource, ModSource, NoServer};
+use workshop_client::source::{HttpSource, ModSource, NoServer};
 use launcher::state::{LauncherState, PermissionPrompt};
 use serde::Serialize;
 use tauri::http::{Request, Response, StatusCode, header};
@@ -66,6 +66,7 @@ pub fn cards(state: &LauncherState, preset: &str) -> Result<Vec<ModCard>> {
     let running: Vec<Manifest> = enabled.iter().map(|&m| m.clone()).collect();
     // A patch file that cannot be read shows when the game is started.
     let clashes = find_clashes(&running).unwrap_or_default();
+    let overlaps = find_overlaps(&running, &profile.order);
     let name_of = |id: &str| state.library.get(id, None).map_or_else(|| id.to_string(), |m| m.name.clone());
     let others = state
         .library
@@ -102,6 +103,15 @@ pub fn cards(state: &LauncherState, preset: &str) -> Result<Vec<ModCard>> {
             for clash in clashes.iter().filter(|c| on && (c.first == m.id || c.second == m.id)) {
                 let other = if clash.first == m.id { &clash.second } else { &clash.first };
                 warn("mods.warn.clash", Some(name_of(other)));
+            }
+            // What the other replaces too, and which of the two wins.
+            let mut told: Vec<(&str, &str)> = Vec::new();
+            for o in overlaps.iter().filter(|o| on && (o.first == m.id || o.second == m.id)) {
+                let pair = if o.first == m.id { ("mods.warn.loses", o.second.as_str()) } else { ("mods.warn.wins", o.first.as_str()) };
+                if !told.contains(&pair) {
+                    told.push(pair);
+                    warn(pair.0, Some(name_of(pair.1)));
+                }
             }
             ModCard {
                 id: m.id.clone(),
@@ -268,6 +278,14 @@ pub fn preview(state: &LauncherState, src: &dyn ModSource, code: &str) -> Result
         .collect())
 }
 
+#[derive(Debug, Serialize)]
+pub struct Applied {
+    /// The new preset.
+    pub id: String,
+    /// Names of its mods that the Workshop's owner has not signed.
+    pub unsigned: Vec<String>,
+}
+
 /// A new preset holding the mods of `code`. Nothing is left behind on failure.
 pub fn apply(
     state: &mut LauncherState,
@@ -275,7 +293,7 @@ pub fn apply(
     code: &str,
     name: &str,
     copy_from: Option<&str>,
-) -> Result<String> {
+) -> Result<Applied> {
     let plan = plan_share(code, src, &state.library)?;
     if !plan.unavailable.is_empty() {
         // The same refusal `apply_share` gives, before a preset is made.
@@ -283,12 +301,14 @@ pub fn apply(
     }
     let before = state.active_profile.clone();
     let id = new_preset(state, name, copy_from)?;
-    if let Err(e) = apply_share(&plan, src, state) {
-        state.select_profile(&before)?;
-        state.delete_preset(&id)?;
-        return Err(e);
+    match apply_share(&plan, src, state) {
+        Ok(unsigned) => Ok(Applied { id, unsigned }),
+        Err(e) => {
+            state.select_profile(&before)?;
+            state.delete_preset(&id)?;
+            Err(e)
+        }
     }
-    Ok(id)
 }
 
 #[derive(Debug, Serialize)]
@@ -306,24 +326,38 @@ pub struct ClashCard {
     pub what: String,
 }
 
-/// Every pair of enabled mods of `preset` that change the same thing.
+/// Every pair of enabled mods of `preset` that change the same thing; then those that replace the same pictures,
+/// sounds, car models or engine sounds, of which `second` wins and the game starts all the same.
 pub fn clash_cards(state: &LauncherState, preset: &str) -> Result<Vec<ClashCard>> {
-    let manifests = select(&state.store.load(preset)?, &state.library)?;
+    let profile = state.store.load(preset)?;
+    let manifests = select(&profile, &state.library)?;
     let named = |id: &str| Named {
         id: id.to_string(),
         name: manifests.iter().find(|m| m.id == id).map_or_else(|| id.to_string(), |m| m.name.clone()),
     };
+    let overlaps = find_overlaps(&manifests, &profile.order).into_iter().map(|o| {
+        // Sounds and cars are few and known by their names, pictures are many.
+        let (kind, what) = match o.what {
+            Replaced::Picture => ("picture", o.names.len().to_string()),
+            Replaced::Sound => ("sound", o.names.join(", ")),
+            Replaced::CarModel => ("model", o.names.join(", ")),
+            Replaced::CarEngine => ("engine", o.names.join(", ")),
+        };
+        ClashCard { first: named(&o.first), second: named(&o.second), kind, what }
+    });
     Ok(find_clashes(&manifests)?
         .into_iter()
         .map(|clash| {
             let (kind, what) = match clash.what {
                 ClashKind::Declared => ("declared", String::new()),
+                ClashKind::CarId { id } => ("car", id),
                 ClashKind::Script { target } => ("script", target),
                 ClashKind::Row { table, record } => ("row", format!("{table} {record}")),
                 ClashKind::File { path } => ("file", path),
             };
             ClashCard { first: named(&clash.first), second: named(&clash.second), kind, what }
         })
+        .chain(overlaps)
         .collect())
 }
 
@@ -420,7 +454,7 @@ pub async fn preview_code(app: AppHandle, code: String) -> Result<Vec<SharedCard
 }
 
 #[tauri::command]
-pub async fn apply_code(app: AppHandle, code: String, name: String, copy_from: Option<String>) -> Result<String> {
+pub async fn apply_code(app: AppHandle, code: String, name: String, copy_from: Option<String>) -> Result<Applied> {
     with_server(app, move |state, server| apply(state, server, &code, &name, copy_from.as_deref())).await
 }
 
@@ -475,7 +509,7 @@ pub fn serve_icon(context: UriSchemeContext<'_, Wry>, request: Request<Vec<u8>>,
 mod tests {
     use launcher::setup::SETUP_SCHEMA;
     use launcher::share::{E_SHARE_CODE, encode_share};
-    use launcher::source::RemoteVersion;
+    use workshop_client::source::RemoteVersion;
     use launcher::state::LauncherPaths;
 
     use super::*;
@@ -541,6 +575,7 @@ mod tests {
                 size: fs::metadata(&package).unwrap().len(),
                 name: "The racer".into(),
                 areas: vec!["physics".into()],
+                signature: None,
             },
             package,
         );
@@ -661,7 +696,7 @@ mod tests {
         }
         code.push(b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(held << (5 - bits)) as usize & 31] as char);
         let error = apply(&mut state, &NoServer, &code, "Shared", None).unwrap_err();
-        assert_eq!(error.code, launcher::source::E_NO_SERVER, "{error}");
+        assert_eq!(error.code, workshop_client::source::E_NO_SERVER, "{error}");
         assert_eq!(presets(&state).presets.len(), 1);
         assert_eq!(preview(&state, &NoServer, "junk").unwrap_err().code, E_SHARE_CODE);
         let _ = fs::remove_dir_all(root);

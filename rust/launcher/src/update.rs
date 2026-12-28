@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use gtcore::approval::{Keys, approval_text};
 use gtcore::archive::{Limits, validate_entry_name};
 use gtcore::areas::{self, AREAS};
 use gtcore::job::{E_CANCELLED, Job};
@@ -22,7 +23,7 @@ use gtcore::{
 };
 
 use crate::integrity::installed_sha;
-use crate::source::{
+use workshop_client::source::{
     E_CHECKSUM, E_MOD_UNAVAILABLE, E_SOURCE, E_SOURCE_TIMEOUT, HttpSource, MAX_PACKAGE_BYTES,
     ModSource, PLAY_UPDATE_DEADLINE, RemoteVersion, interrupted,
 };
@@ -69,7 +70,8 @@ pub(crate) struct Staging {
     /// `<id>.gtmod`, a download that was not taken, and `<id>@<sha256>.part`, one that broke off: one of each for a
     /// mod, so that they are not fetched again before every Play.
     kept: PathBuf,
-    mods: Vec<(RemoteVersion, Manifest)>,
+    /// Each with whether the owner of the Workshop has not signed it.
+    mods: Vec<(RemoteVersion, Manifest, bool)>,
     /// How much may still be unpacked.
     left: u64,
 }
@@ -97,7 +99,7 @@ impl Staging {
     /// holds the mod it claims to and that it uses no undeclared permission.
     pub(crate) fn fetch(&mut self, src: &dyn ModSource, id: &str, v: &RemoteVersion) -> Result<Manifest> {
         check_remote(v, id)?;
-        if let Some((_, manifest)) = self.mods.iter().find(|(m, _)| m == v) {
+        if let Some((_, manifest, _)) = self.mods.iter().find(|(m, ..)| m == v) {
             return Ok(manifest.clone());
         }
         let number = self.mods.len();
@@ -158,8 +160,14 @@ impl Staging {
             return Err(CoreError::new(E_SOURCE, message).with_mod(id));
         }
         LauncherState::scan_undeclared_permissions(&manifest)?;
-        self.mods.push((v.clone(), manifest.clone()));
+        let unsigned = src.keys().is_some_and(|keys| !signed(keys, src, &package, v));
+        self.mods.push((v.clone(), manifest.clone(), unsigned));
         Ok(manifest)
+    }
+
+    /// Whether a manifest that `fetch` returned came without the owner's signature.
+    pub(crate) fn unsigned(&self, manifest: &Manifest) -> bool {
+        self.mods.iter().any(|(_, m, unsigned)| *unsigned && m.root == manifest.root)
     }
 
     /// Remove what earlier downloads of `id` left unfinished.
@@ -190,7 +198,7 @@ impl Staging {
 
     /// The package checksum of a manifest that `fetch` returned.
     fn sha_of(&self, manifest: &Manifest) -> Option<&str> {
-        self.mods.iter().find(|(_, m)| m.root == manifest.root).map(|(v, _)| v.sha256.as_str())
+        self.mods.iter().find(|(_, m, _)| m.root == manifest.root).map(|(v, ..)| v.sha256.as_str())
     }
 
     /// Move the downloads in `take` into the library and keep the packages of
@@ -201,7 +209,7 @@ impl Staging {
         take: &[Manifest],
     ) -> Result<Vec<RemoteVersion>> {
         let mut installed = Vec::new();
-        for (number, (v, manifest)) in self.mods.iter().enumerate() {
+        for (number, (v, manifest, _)) in self.mods.iter().enumerate() {
             if take.iter().any(|m| m.root == manifest.root) {
                 state.add_to_library(&self.dir.join(number.to_string()), v)?;
                 let _ = fs::remove_file(self.kept.join(format!("{}.gtmod", v.id)));
@@ -219,6 +227,16 @@ impl Drop for Staging {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// Whether the owner signed the package `v`, or, for an update the server approved by itself, every file in it that
+/// matters. What is signed is worked out from the package here. A warning hangs on it, nothing is refused.
+fn signed(keys: &Keys, src: &dyn ModSource, package: &Path, v: &RemoteVersion) -> bool {
+    let Ok(scan) = gtcore::scan::scan_package(package) else { return false };
+    let text = approval_text(&v.id, &v.version, &v.sha256, scan.unsafe_flag);
+    v.signature.as_deref().is_some_and(|signature| keys.verify(&text, signature))
+        // The server never approves an unsafe mod by itself.
+        || !scan.unsafe_flag && src.known(&v.id).is_ok_and(|known| keys.cover(&v.id, &scan.needs_approval, &known))
 }
 
 /// Collects a mod and what it needs that a preset lacks, dependencies first.
@@ -343,6 +361,8 @@ pub struct Coming {
     pub name: String,
     pub version: String,
     pub areas: Vec<String>,
+    /// The Workshop's owner has not signed it.
+    pub unsigned: bool,
 }
 
 /// What [`add_with_dependencies`] would add, so that the player can be told first. The downloads are checked and
@@ -351,7 +371,7 @@ pub fn plan_add(src: &dyn ModSource, state: &mut LauncherState, id: &str) -> Res
     let Some((_, staging, order)) = prepare_add(src, state, id)? else {
         return Ok(Vec::new());
     };
-    let coming = order.iter().map(coming).collect();
+    let coming = order.iter().map(|m| Coming { unsigned: staging.unsigned(m), ..coming(m) }).collect();
     staging.commit(state, &[])?;
     Ok(coming)
 }
@@ -365,7 +385,13 @@ pub fn plan_file(state: &LauncherState, package: &Path) -> Result<Coming> {
 }
 
 fn coming(m: &Manifest) -> Coming {
-    Coming { id: m.id.clone(), name: m.name.clone(), version: m.version.clone(), areas: areas_of([m].into_iter()) }
+    Coming {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        version: m.version.clone(),
+        areas: areas_of([m].into_iter()),
+        unsigned: false,
+    }
 }
 
 /// The downloads and load order of adding `id` to the active preset, checked; `None` when it has the mod.
@@ -437,6 +463,8 @@ pub fn update_before_play(url: &str, state: &mut LauncherState) -> Result<Update
 #[derive(Debug, Default, serde::Serialize)]
 pub struct UpdateReport {
     pub updated: Vec<String>,
+    /// Mods brought in by these updates that the Workshop's owner has not signed.
+    pub unsigned: Vec<String>,
     /// Updates not taken because of a clash.
     pub kept_old: Vec<(String, Clash)>,
     /// Updates waiting for the player's permission.
@@ -750,6 +778,7 @@ impl Downloaded {
             return Ok(report);
         }
         freeze_pins(state)?;
+        report.unsigned = changed.iter().filter(|m| staging.unsigned(m)).map(|m| m.id.clone()).collect();
         staging.commit(state, &changed)?;
         let mut profile = state.store.load(preset)?;
         for m in &changed {

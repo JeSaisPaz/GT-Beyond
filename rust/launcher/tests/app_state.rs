@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use launcher::state::{DEFAULT_SERVER, E_PERMISSION_DENIED, E_UNDECLARED_PERMISSION, LauncherPaths, LauncherState};
+use launcher::state::{E_PERMISSION_DENIED, E_UNDECLARED_PERMISSION, LauncherPaths, LauncherState};
+use workshop_client::DEFAULT_SERVER;
 use gtcore::launch::E_PROFILE_LOCKED;
 use launcher::lock::E_SETUP_BUSY;
 use gtcore::settings::{BuildTarget, RendererMode, Settings};
@@ -656,5 +657,44 @@ fn one_damaged_preset_does_not_hide_the_others() {
     assert!(state.launch_plan().is_err());
     state.delete_preset("b").unwrap();
     assert_eq!((state.broken_presets().len(), state.active_profile.as_str()), (0, "vanilla"));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn two_mods_with_one_car_id_cannot_both_be_on() {
+    let root = temp_root("same-car");
+    let mut state = LauncherState::open(test_paths(&root), None).unwrap();
+    state.create_preset("p", "P", None).unwrap();
+    state.select_profile("p").unwrap();
+    for (id, car) in [("one", "twin"), ("two", "twin"), ("other", "single")] {
+        let dir = write_mod(&root, id, "", "export function main(): void {}\n");
+        fs::create_dir_all(dir.join("patches")).unwrap();
+        let patch = format!(
+            r#"{{"format":"gt.content.v1","table":"car","ops":[{{"op":"upsert","row":"{car}","fields":{{"name":"X","like":"x"}}}}]}}"#
+        );
+        fs::write(dir.join("patches/cars.json"), patch).unwrap();
+        state.install_from_dir(&dir).unwrap();
+    }
+    state.enable_mod("one").unwrap();
+    let refused = state.enable_mod("two").unwrap_err();
+    assert_eq!(refused.code, gtcore::E_CAR_ID);
+    assert!(refused.message.contains("'one name' and 'two name'") && refused.message.contains("'twin'"), "{refused}");
+    state.enable_mod("other").unwrap();
+    // A brand is for everybody: two mods with the same new one are both on.
+    for id in ["porsche_a", "porsche_b"] {
+        let dir = write_mod(&root, id, "", "export function main(): void {}\n");
+        fs::create_dir_all(dir.join("patches")).unwrap();
+        let patch = r#"{"format":"gt.content.v1","table":"maker","ops":[{"op":"upsert","row":"porsche","fields":{"name":"Porsche","country":"DE","logo":"l.png"}}]}"#;
+        fs::write(dir.join("patches/cars.json"), patch).unwrap();
+        state.install_from_dir(&dir).unwrap();
+        state.enable_mod(id).unwrap();
+    }
+    state.launch_plan().unwrap();
+    assert_eq!(state.active_profile_config().unwrap().enabled, ["one", "other", "porsche_a", "porsche_b"]);
+    // A preset that has both all the same (an update of a mod, a file edited by hand) is not started, and says so.
+    let mut preset = state.active_profile_config().unwrap();
+    preset.enable("two");
+    state.store.save(&preset).unwrap();
+    assert_eq!(state.launch_plan().unwrap_err().code, gtcore::E_CAR_ID);
     let _ = fs::remove_dir_all(root);
 }

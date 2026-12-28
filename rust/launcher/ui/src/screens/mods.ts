@@ -127,13 +127,19 @@ async function toggle(id: string, on: boolean): Promise<void> {
 /** One clash at a time, until none is left or the player leaves. */
 async function showClashes(): Promise<void> {
   for (;;) {
-    const [clash] = await clashes(preset!.id);
+    const found = await clashes(preset!.id);
+    const [clash] = found;
     if (!clash) return;
-    const vars = { first: clash.first.name, second: clash.second.name, what: clash.what };
-    const off = await ask(lang, t(lang, "clash.title"), [t(lang, `clash.${clash.kind}`, vars)], [
-      { value: clash.first.id, key: "clash.off", label: t(lang, "clash.off", { name: clash.first.name }) },
-      { value: clash.second.id, key: "clash.off", label: t(lang, "clash.off", { name: clash.second.name }) },
-    ]);
+    // Those that only say which mod wins come last and can all stay: one question for all of them.
+    const shown = ["picture", "sound", "model", "engine"].includes(clash.kind) ? found : [clash];
+    const lines = shown.map((c) => t(lang, `clash.${c.kind}`, { first: c.first.name, second: c.second.name, what: c.what }));
+    const both = new Map(shown.flatMap((c) => [c.first, c.second]).map((mod) => [mod.id, mod.name]));
+    const off = await ask(
+      lang,
+      t(lang, "clash.title"),
+      lines,
+      [...both].map(([value, name]) => ({ value, key: "clash.off", label: t(lang, "clash.off", { name }) })),
+    );
     if (off === null) return;
     await setEnabled(off, false);
     await refresh();

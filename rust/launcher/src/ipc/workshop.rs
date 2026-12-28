@@ -9,8 +9,8 @@ use std::time::Duration;
 use gtcore::job::Job;
 use gtcore::{CoreError, Result};
 use launcher::integrity::installed_sha;
-use launcher::publish::{self, E_SIGN_IN, Published, Session, Submission};
-use launcher::source::{E_MOD_UNAVAILABLE, E_NO_SERVER, HttpSource, ModSource, RemoteMod};
+use workshop_client::publish::{self, E_SIGN_IN, Published, Session, Submission};
+use workshop_client::source::{E_MOD_UNAVAILABLE, E_NO_SERVER, HttpSource, ModSource, RemoteMod};
 use launcher::state::{LauncherState, PermissionPrompt};
 use launcher::update::{Coming, UpdateCheck, UpdateReport, add_with_dependencies, changeable, plan_add, plan_file};
 use serde::Serialize;
@@ -283,6 +283,7 @@ mod tests {
             enhancement: false,
             permissions: Vec::new(),
             areas: None,
+            source: None,
         }
     }
 

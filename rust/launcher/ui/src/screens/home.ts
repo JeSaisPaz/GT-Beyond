@@ -95,7 +95,7 @@ async function playCar(name: HTMLElement): Promise<void> {
 }
 
 /** These stop Play; the mods screen names them and has the buttons for them. */
-const MOD_PROBLEMS = ["E_CONFLICT", "E_PATCH_CONFLICT", "E_PATCH_OVERLAP", "E_PERMISSION_DENIED"];
+const MOD_PROBLEMS = ["E_CONFLICT", "E_PATCH_CONFLICT", "E_PATCH_OVERLAP", "E_CAR_ID", "E_PERMISSION_DENIED"];
 
 /** What the update before the game did goes on the ticker; a held update is asked about. */
 async function tell(update: UpdateReport, ticker: Ticker): Promise<void> {

@@ -151,7 +151,10 @@ async function paste(): Promise<void> {
     if (!name?.trim()) return;
     const save = await askSave();
     if (!save) return;
-    await busy(lang, applyCode(code, name, save.from));
+    const { unsigned } = await busy(lang, applyCode(code, name, save.from));
+    if (unsigned.length) {
+      await ask(lang, t(lang, "code.title"), [t(lang, "play.unsigned", { names: unsigned.join(", ") })], [{ value: true, key: "close" }]);
+    }
     // The new preset is in use; its mods, and what they still ask, are there.
     location.replace("/mods.html");
   } catch (error) {

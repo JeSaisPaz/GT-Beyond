@@ -193,6 +193,7 @@ function drawMod(mod: RemoteCard): void {
     element("p", "", t(lang, version, { version: mod.latest_version, installed: mod.installed ?? "" })),
     element("p", "", mod.summary),
   );
+  if (mod.source) text.append(element("p", "", t(lang, "workshop.source", { source: mod.source })));
   const areas = areaWords(lang, mod.areas);
   // One paragraph: a small window shows only a few lines here.
   if (areas.length) text.append(element("p", "", `${t(lang, "area.title")} ${areas.join(" · ")}`));
@@ -294,10 +295,13 @@ async function update(): Promise<void> {
     say("");
     const accept: Widening[] = [];
     const updated = new Set<string>();
+    const unsigned = new Set<string>();
     for (;;) {
       const report = await busy(lang, workshopUpdate(accept));
       report.updated.forEach((id) => updated.add(id));
-      const news = report.offline ? [t(lang, "error.offline")] : updateNews(lang, { ...report, updated: [...updated] });
+      report.unsigned?.forEach((id) => unsigned.add(id));
+      const all = { ...report, updated: [...updated], unsigned: [...unsigned] };
+      const news = report.offline ? [t(lang, "error.offline")] : updateNews(lang, all);
       say(news.join(" "));
       if (report.ask) {
         if (await askPermission(lang, report.ask)) continue;

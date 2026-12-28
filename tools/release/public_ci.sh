@@ -15,7 +15,7 @@ unset NODE_PATH
 cd "$work/GT-Beyond"
 npm ci --silent --prefix rust/launcher/ui
 npm test --prefix rust/launcher/ui --if-present
-cargo test --locked --manifest-path rust/Cargo.toml -p gtcore -p gt-build -p launcher
+cargo test --locked --manifest-path rust/Cargo.toml -p gtcore -p workshop-client -p gt-build -p launcher
 python3 tools/release/public_check.py
 python3 -m unittest discover tools/release
 

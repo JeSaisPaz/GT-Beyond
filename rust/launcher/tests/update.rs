@@ -9,13 +9,14 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use gtcore::approval::{Keys, Known, SigningKey, approval_text, known_text};
 use gtcore::archive::{Limits, ZipInput, write_zip_atomic};
 use gtcore::job::Job;
 use gtcore::launch::{E_PROFILE_LOCKED, ProfileConfig};
 use gtcore::resolver::ClashKind;
 use gtcore::{CoreError, E_DEP_MISSING, E_ORDER_CYCLE, GAME_ID, Result, sha256_hex};
 use launcher::share::{E_SHARE_CODE, apply_share, encode_share, plan_share};
-use launcher::source::{
+use workshop_client::source::{
     E_CHECKSUM, E_MOD_UNAVAILABLE, E_SOURCE, E_SOURCE_OFFLINE, E_SOURCE_URL, HttpSource,
     E_SOURCE_BUSY, E_SOURCE_TIMEOUT, MAX_PACKAGE_BYTES, ModSource, PLAY_UPDATE_DEADLINE, RemoteVersion,
 };
@@ -82,6 +83,9 @@ struct Fake {
     sha_lie: Option<String>,
     size_lie: Option<u64>,
     fetched: RefCell<Vec<String>>,
+    keys: Option<Keys>,
+    signatures: BTreeMap<(String, String), String>,
+    known: Vec<Known>,
 }
 
 impl Fake {
@@ -97,6 +101,7 @@ impl Fake {
             version: version.into(),
             sha256: self.sha_lie.clone().unwrap_or_else(|| sha256_hex(bytes)),
             size: self.size_lie.unwrap_or(bytes.len() as u64),
+            signature: self.signatures.get(&(id.to_string(), version.to_string())).cloned(),
             ..Default::default()
         })
     }
@@ -123,6 +128,14 @@ impl ModSource for Fake {
     fn exact(&self, id: &str, version: &str) -> Result<Option<RemoteVersion>> {
         self.reach()?;
         Ok(self.remote(id, version))
+    }
+
+    fn keys(&self) -> Option<&Keys> {
+        self.keys.as_ref()
+    }
+
+    fn known(&self, _: &str) -> Result<Vec<Known>> {
+        Ok(self.known.clone())
     }
 
     fn fetch(&self, v: &RemoteVersion, to: &Path) -> Result<()> {
@@ -174,6 +187,44 @@ fn write_save(state: &LauncherState, data: &str) {
     let file = save_file(&state.save_root("p").unwrap());
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, data).unwrap();
+}
+
+#[test]
+fn a_version_the_owner_has_not_signed_is_named() {
+    let root = temp_root("signed");
+    let owner = SigningKey::from_hex(&"31".repeat(32)).unwrap();
+    let stranger = SigningKey::from_hex(&"32".repeat(32)).unwrap();
+    let mut server = Fake { keys: Some(Keys::parse(&owner.public_hex()).unwrap()), ..Fake::default() };
+    // Signed by the owner, as his approval does it: the version, and the list of what it holds.
+    server.publish(&root, "m", "1.0.0", "", &[("notes.txt", "first"), ("data.bin", "\0one")]);
+    let first = &server.packages[&("m".to_string(), "1.0.0".to_string())];
+    let package = root.join("first.gtmod");
+    fs::write(&package, first).unwrap();
+    let files = gtcore::scan::scan_package(&package).unwrap().needs_approval;
+    let text = approval_text("m", "1.0.0", &sha256_hex(first), false);
+    server.signatures.insert(("m".into(), "1.0.0".into()), owner.sign(&text));
+    server.known = vec![Known { signature: owner.sign(&known_text("m", &files)), files }];
+    let mut state = launcher(&root);
+    assert!(!plan_add(&server, &mut state, "m").unwrap()[0].unsigned);
+    add_with_dependencies(&server, &mut state, "m").unwrap();
+
+    // Only plain text changed: the server approves it alone, and the signed list covers it.
+    server.publish(&root, "m", "1.1.0", "", &[("notes.txt", "second"), ("data.bin", "\0one")]);
+    let report = update_preset(Some(&server), &mut state, "p").unwrap();
+    assert_eq!((report.updated, report.unsigned), (vec!["m".to_string()], vec![]), "{:?}", report.failed);
+
+    // A new binary file nobody signed, with a stranger's signature on the version.
+    server.publish(&root, "m", "1.2.0", "", &[("data.bin", "\0two")]);
+    let text = approval_text("m", "1.2.0", &sha256_hex(&server.packages[&("m".to_string(), "1.2.0".to_string())]), false);
+    server.signatures.insert(("m".into(), "1.2.0".into()), stranger.sign(&text));
+    let report = update_preset(Some(&server), &mut state, "p").unwrap();
+    assert_eq!((&report.updated, &report.unsigned), (&vec!["m".to_string()], &vec!["m".to_string()]), "{:?}", report.failed);
+
+    // A share code of it says the same to a friend.
+    let code = encode_share(&preset(&state), &state.library).unwrap();
+    let mut friend = launcher(&temp_root("signed-friend"));
+    let plan = plan_share(&code, &server, &friend.library).unwrap();
+    assert_eq!(apply_share(&plan, &server, &mut friend).unwrap(), ["m"]);
 }
 
 #[test]

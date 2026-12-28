@@ -11,7 +11,7 @@ use launcher::paths;
 use launcher::play::{PadCtl, PlayOutcome, WindowCtl};
 use launcher::setup::{DiskSpace, Stage, advance, convert_art, copy_disc, setup_files};
 use launcher::share::{apply_share, encode_share, plan_share};
-use launcher::source::{HttpSource, ModSource};
+use workshop_client::source::{HttpSource, ModSource};
 use launcher::state::{LauncherPaths, LauncherState};
 use launcher::update::{add_with_dependencies, update_before_play, update_preset};
 
@@ -268,7 +268,9 @@ fn run() -> std::result::Result<(), String> {
                 // Listed before anything is installed.
                 let text = serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?;
                 println!("{text}");
-                apply_share(&plan, src, &mut state).map_err(|e| e.to_string())?;
+                for name in apply_share(&plan, src, &mut state).map_err(|e| e.to_string())? {
+                    eprintln!("not signed by GT Beyond: {name}");
+                }
             }
         }
     }

@@ -144,7 +144,7 @@ def main():
     (LAUNCHER / "ui/dist").mkdir(exist_ok=True)
     command = shlex.split(args.tauri)
     command[0] = shutil.which(command[0]) or command[0]
-    run(*command, "build", "--bundles", "nsis" if windows else "appimage", *to_target, "--config", "stage/tauri.release.json",
+    run(*command, "build", "--verbose", "--bundles", "nsis" if windows else "appimage", *to_target, "--config", "stage/tauri.release.json",
         cwd=LAUNCHER, env=env)
 
 

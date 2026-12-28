@@ -38,7 +38,10 @@ ALLOW = {
         "runtime/adhoc/tests/fixtures/*",
         "runtime/mod/tests/fixtures/*",
         "tests/gtts/bench/fixtures/*",
+        "rust/gtts-vm/tests/fixtures/breakpoints/main.adc",
     ),
+    # A made-up word of a test.
+    "secret": ("runtime/mod/tests/control_link_tests.cpp",),
     # Our fonts in the PSP's format, made by tools/fonts/make_pgf.py.
     "game-data": ("runtime/fonts/*.pgf",),
     "game-name": ("runtime/fonts/*.pgf",),
@@ -48,6 +51,8 @@ ALLOW = {
     "image": (
         "rust/launcher/icons/*", "rust/launcher/ui/*", "mods/samples/*/icon.png", "mods/samples/*/logo.png", "mods/samples/*/pictures/*.png",
         "runtime/mod/gtts/pictures/*.png", "runtime/mod/parts/*/pictures/*.png", "tools/gtts/live/tests/*/pictures/*.png",
+        "tools/gtts/live/tests/testconn.reload/versions/badge.png", "tools/gtts/live/manual/colours/cars/s2000_sunset.0.png",
+        "tools/gtts/live/manual/replace/pictures/replace/*.png",
     ),
     # A hand-made mod that overrides a file of the volume.
     "disc-path": ("rust/gtcore/tests/fixtures/*",),

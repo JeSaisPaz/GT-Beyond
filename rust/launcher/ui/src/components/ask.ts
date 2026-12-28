@@ -93,13 +93,18 @@ export async function askPermission(lang: Lang, prompt: PermissionPrompt): Promi
 }
 
 /**
- * Before `mods` are installed: what each changes. True to go on; nothing is asked when none has
- * anything to tell. The last one names the question unless `title` does.
+ * Before `mods` are installed: what each changes, and which the Workshop's owner has not signed. True
+ * to go on; nothing is asked when none has anything to tell. The last one names the question unless
+ * `title` does.
  */
 export async function confirmInstall(lang: Lang, mods: Widening[], title?: string): Promise<boolean> {
   const told = mods.map((mod) => ({ mod, words: areaWords(lang, mod.areas) })).filter(({ words }) => words.length);
-  if (!told.length) return true;
-  const lines = told.flatMap(({ mod, words }) => [...(mods.length > 1 ? [`${mod.name}:`] : [t(lang, "area.title")]), ...bullets(words)]);
+  const unsigned = mods.filter((mod) => mod.unsigned).map((mod) => t(lang, "install.unsigned", { name: mod.name }));
+  if (!told.length && !unsigned.length) return true;
+  const lines = [
+    ...unsigned,
+    ...told.flatMap(({ mod, words }) => [...(mods.length > 1 ? [`${mod.name}:`] : [t(lang, "area.title")]), ...bullets(words)]),
+  ];
   const go = await ask(lang, title ?? t(lang, "install.title", { name: mods.at(-1)!.name }), lines, [
     { value: false, key: "work.cancel" },
     { value: true, key: "workshop.install" },
@@ -168,6 +173,7 @@ const PROBLEMS: Record<string, string> = {
   E_CONFLICT: "error.clash",
   E_PATCH_CONFLICT: "error.clash",
   E_PATCH_OVERLAP: "error.clash",
+  E_CAR_ID: "error.carId",
   E_ORDER_CYCLE: "error.order",
   E_API_INCOMPATIBLE: "error.api",
   E_PERMISSION_DENIED: "error.permission",
@@ -189,6 +195,11 @@ export function problem(lang: Lang, error: unknown): string {
     // "mod 'x' requires api '^1.2', host api is 1.1.0"
     const [, needs, has] = /requires api '[^\d']*([^']+)', host api is (\S+)/.exec(message ?? "") ?? [];
     return t(lang, key, { needs: needs ?? "?", has: has ?? "?" });
+  }
+  if (key === "error.carId") {
+    // "mods 'A' and 'B' both add the car 'x'; only one of the two can be on"
+    const [, first, second, car] = /mods '(.+)' and '(.+)' both add the car '([^']+)'/.exec(message ?? "") ?? [];
+    return t(lang, key, { first: first ?? "?", second: second ?? "?", car: car ?? "?" });
   }
   if (key !== "error.unavailable") return t(lang, key);
   // The list of mods that cannot be had: "not available: gone 2.0.0", or "the mod server has no mod 'x'".

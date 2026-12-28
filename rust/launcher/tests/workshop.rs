@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use gtcore::job::Job;
 use gtcore::{GAME_ID, Manifest, sha256_hex};
-use launcher::publish::{mine, publish, sign_in};
-use launcher::source::{HttpSource, ModSource};
+use workshop_client::publish::{mine, publish, sign_in};
+use workshop_client::source::{HttpSource, ModSource};
 use launcher::state::{LauncherPaths, LauncherState};
 use launcher::update::{add_with_dependencies, update_preset};
 use serde_json::{Value, json};

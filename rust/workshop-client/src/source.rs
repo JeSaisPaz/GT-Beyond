@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use gtcore::approval::{Keys, Known};
 use gtcore::job::Job;
 use gtcore::manifest::{compare_versions, is_release_version};
 use gtcore::{CoreError, Result};
@@ -35,6 +36,8 @@ pub const MAX_PACKAGE_BYTES: u64 = gtcore::archive::MAX_MOD_BYTES;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 /// Largest description of a mod and its versions.
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+/// Largest answer of signed lists: each names every binary file of a version.
+const MAX_KNOWN_BYTES: u64 = 16 * 1024 * 1024;
 /// A read that gets nothing for this long is given up, so cancelling never
 /// waits longer either.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -49,6 +52,8 @@ pub struct RemoteVersion {
     /// server does not say.
     pub name: String,
     pub areas: Vec<String>,
+    /// The owner's signature of this version; `None` when the server has none for it.
+    pub signature: Option<String>,
 }
 
 /// The largest picture of a mod that is shown.
@@ -75,6 +80,9 @@ pub struct RemoteMod {
     /// What the mod changes, from the server's scan; `None` from a server older than the list.
     #[serde(default)]
     pub areas: Option<Vec<String>>,
+    /// Where the mod says its models and pictures come from.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
@@ -97,6 +105,14 @@ pub trait ModSource {
     /// Write the package of `v` to `to`. When the server stops answering, what has arrived may stay beside it as
     /// `.part`; the next call with the same two goes on from there.
     fn fetch(&self, v: &RemoteVersion, to: &Path) -> Result<()>;
+    /// The keys its downloads are checked against; `None` when they are not checked.
+    fn keys(&self) -> Option<&Keys> {
+        None
+    }
+    /// The signed lists of what the owner approved in mod `id`.
+    fn known(&self, _id: &str) -> Result<Vec<Known>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Stands in while no mod server is set: what is installed can still be used.
@@ -143,6 +159,8 @@ struct VersionInfo {
     pulled: bool,
     #[serde(default)]
     areas: Option<Vec<String>>,
+    #[serde(default)]
+    signature: Option<String>,
 }
 
 /// The `repo-server` HTTP API. HTTPS only, except to 127.0.0.1; redirects are
@@ -153,6 +171,7 @@ pub struct HttpSource {
     /// Cancels downloads and hears their progress.
     job: Job,
     deadline: Option<Instant>,
+    keys: Keys,
 }
 
 /// What the thread of a request sends back.
@@ -177,7 +196,7 @@ fn understood<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 }
 
 /// Whether asking again later may bring what is missing: what has arrived until then is worth keeping.
-pub(crate) fn interrupted(e: &CoreError) -> bool {
+pub fn interrupted(e: &CoreError) -> bool {
     [E_SOURCE_OFFLINE, E_SOURCE_TIMEOUT, E_SOURCE_BUSY].contains(&e.code.as_str())
 }
 
@@ -225,7 +244,13 @@ impl HttpSource {
             config = config.proxy(None);
         }
         let agent = config.build().into();
-        Ok(Self { base: url.trim_end_matches('/').to_string(), agent, job, deadline: None })
+        Ok(Self { base: url.trim_end_matches('/').to_string(), agent, job, deadline: None, keys: Keys::built_in() })
+    }
+
+    /// Check downloads against `keys` instead of the built-in ones.
+    pub fn trusting(mut self, keys: Keys) -> Self {
+        self.keys = keys;
+        self
     }
 
     /// Give up everything asked of this source `within` from now.
@@ -369,6 +394,11 @@ impl HttpSource {
     ) -> Result<(u16, Vec<u8>)> {
         self.check()?;
         let mut request = self.agent.post(format!("{}/{path}", self.base)).header("content-type", kind);
+        // A large body waits for the server's word: one it refuses (the mod was taken down, a quota) is answered before
+        // the body is sent, instead of the connection breaking off under it.
+        if body.len() > 1 << 20 {
+            request = request.header("expect", "100-continue");
+        }
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
         }
@@ -395,6 +425,7 @@ impl HttpSource {
                     size: v.size,
                     name: name.clone(),
                     areas: v.areas.unwrap_or_default(),
+                    signature: v.signature,
                 };
                 (version, v.pulled)
             })
@@ -410,6 +441,22 @@ fn answer(mut response: ureq::http::Response<ureq::Body>) -> Result<(u16, Vec<u8
 }
 
 impl ModSource for HttpSource {
+    fn keys(&self) -> Option<&Keys> {
+        (!self.keys.is_empty()).then_some(&self.keys)
+    }
+
+    fn known(&self, id: &str) -> Result<Vec<Known>> {
+        #[derive(Deserialize)]
+        struct Answer {
+            known: Vec<Known>,
+        }
+        // An older server has no such address.
+        match self.body(&format!("mods/{}/known", percent_encode(id)), MAX_KNOWN_BYTES)? {
+            Some(bytes) => Ok(understood::<Answer>(&bytes)?.known),
+            None => Ok(Vec::new()),
+        }
+    }
+
     fn latest(&self, id: &str) -> Result<Option<RemoteVersion>> {
         Ok(self.listing(id)?.0)
     }

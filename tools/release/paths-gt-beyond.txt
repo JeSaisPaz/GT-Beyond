@@ -8,8 +8,10 @@ THIRD_PARTY.md
 rust/Cargo.toml
 rust/Cargo.lock
 rust/gt-build
+rust/gtcar
 rust/gtcore
 rust/launcher
+rust/workshop-client
 third_party/build_ffmpeg.sh
 # The gtts compiler the launcher packs for its lessons.
 api
@@ -22,5 +24,12 @@ tools/release
 # Read by the tests of gtcore and the launcher, and by public_check.py.
 mods/samples
 runtime/mod/tests/data/tone440.ogg
+runtime/mod/tests/data/box.gtcar
+runtime/mod/tests/data/box.1.gtpaint
+# The format of mods' cars; the tests of gtcar compare with the game's reader.
+docs/gtcar-v1.md
+runtime/mod/gtcar.hpp
+runtime/mod/gtcar.cpp
+runtime/mod/tests/gtcar_tests.cpp
 scan/known_hashes.json
 schemas/mod.schema.json

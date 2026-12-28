@@ -1,6 +1,6 @@
 //! Publishing: sign in with GitHub through the mod server, then send a mod folder. The sign-in is
-//! the loopback flow (the system's browser comes back to a port of ours), and the session's token
-//! stays in memory: nothing is written down.
+//! the loopback flow (the system's browser comes back to a port of ours). The session holds the
+//! token; whether it is written down is the caller's choice (the launcher keeps it in memory).
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use gtcore::job::Job;
 use gtcore::package::pack_dir;
+use gtcore::scan::ScanViolation;
 use gtcore::{CoreError, Manifest, Result, sha256_hex};
 use serde::{Deserialize, Serialize};
 
@@ -18,13 +19,60 @@ use crate::source::{HttpSource, RemoteMod, percent_encode};
 
 pub const E_SIGN_IN: &str = "E_SIGN_IN";
 pub const E_PUBLISH: &str = "E_PUBLISH";
+/// The version is on the Workshop already.
+pub const E_VERSION_SENT: &str = "E_VERSION_SENT";
+/// Another author's mod has the id.
+pub const E_ID_TAKEN: &str = "E_ID_TAKEN";
 /// How long the player has to finish signing in in the browser.
 const SIGN_IN_TIME: Duration = Duration::from_secs(5 * 60);
 
+/// A sign-in at one server. Its token gives the account's rights: keep it as such.
+#[derive(Serialize, Deserialize)]
 pub struct Session {
     token: String,
     /// The GitHub name signed in with.
     pub login: String,
+    /// Seconds since 1970 when the server forgets it; 0 when the server does not say.
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+/// The server's no.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Refusal {
+    /// The HTTP status; 401 says to sign in again.
+    pub status: u16,
+    /// The server's code, `scan_rejected`; empty when it sent none.
+    pub code: String,
+    pub message: String,
+    /// What the scan of the package found.
+    pub violations: Vec<ScanViolation>,
+}
+
+impl Refusal {
+    fn new(status: u16, answer: &[u8]) -> Refusal {
+        let value: serde_json::Value = serde_json::from_slice(answer).unwrap_or_default();
+        let text = |key: &str| value["error"][key].as_str().unwrap_or_default().to_string();
+        let violations = serde_json::from_value(value["scan"]["violations"].clone()).unwrap_or_default();
+        Refusal { status, code: text("code"), message: text("message"), violations }
+    }
+
+    /// One sentence: what the scan found, with the files, else the server's message.
+    pub fn reason(&self) -> String {
+        let found = self.violations.iter().map(|v| format!("{}: {}", v.path, v.message)).collect::<Vec<_>>().join("; ");
+        match (found.is_empty(), self.message.is_empty()) {
+            (false, _) => found,
+            (true, false) => self.message.clone(),
+            (true, true) => format!("the server answered {}", self.status),
+        }
+    }
+}
+
+/// What became of a mod that was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sent {
+    Taken(Published),
+    Refused(Refusal),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -66,6 +114,11 @@ fn pending() -> String {
 
 /// Every version of every mod of the player, whatever its review says.
 pub fn mine(server: &str, session: &Session, job: &Job) -> Result<Vec<Submission>> {
+    submissions(server, session, job)?.map_err(|refused| CoreError::new(E_PUBLISH, refused.reason()))
+}
+
+/// [`mine`], with the server's no (a session that has ended) told apart from other failures.
+pub fn submissions(server: &str, session: &Session, job: &Job) -> Result<std::result::Result<Vec<Submission>, Refusal>> {
     #[derive(Deserialize)]
     struct Mine {
         mods: Vec<Own>,
@@ -79,10 +132,10 @@ pub fn mine(server: &str, session: &Session, job: &Job) -> Result<Vec<Submission
     let source = HttpSource::new(server, same_job(job))?;
     let (status, answer) = source.get_signed("me/mods", &session.token)?;
     if status != 200 {
-        return Err(failed(server_said(status, &answer)));
+        return Ok(Err(Refusal::new(status, &answer)));
     }
     let mine: Mine = serde_json::from_slice(&answer).map_err(|e| failed(e.to_string()))?;
-    Ok(mine
+    Ok(Ok(mine
         .mods
         .into_iter()
         .flat_map(|own| {
@@ -96,7 +149,31 @@ pub fn mine(server: &str, session: &Session, job: &Job) -> Result<Vec<Submission
                 pulled: v.pulled,
             })
         })
-        .collect())
+        .collect()))
+}
+
+/// What the Workshop will say no to, known before anything is sent: `sent` (the answer of [`mine`]) has this version
+/// already, or the id is another author's mod.
+pub fn obstacles(
+    server: &str,
+    session: &Session,
+    manifest: &Manifest,
+    sent: &[Submission],
+    job: &Job,
+) -> Result<Vec<CoreError>> {
+    let mut found = Vec::new();
+    let mut ours = sent.iter().filter(|s| s.id == manifest.id).peekable();
+    if ours.peek().is_none() {
+        let listed = HttpSource::new(server, same_job(job))?.detail(&manifest.id)?;
+        if let Some(other) = listed.and_then(|m| m.publisher).filter(|publisher| *publisher != session.login) {
+            let message = format!("'{}' is the id of a mod by {other}; choose another id", manifest.id);
+            found.push(CoreError::new(E_ID_TAKEN, message));
+        }
+    } else if ours.any(|s| s.version == manifest.version) {
+        let message = format!("version {} is on the Workshop already; raise the version", manifest.version);
+        found.push(CoreError::new(E_VERSION_SENT, message));
+    }
+    Ok(found)
 }
 
 /// A second handle on `job`: the same cancel flag, no progress.
@@ -146,14 +223,16 @@ pub fn sign_in(server: &str, job: &Job, open: impl FnOnce(&str) -> Result<()>) -
     struct Signed {
         token: String,
         user: User,
+        #[serde(default)]
+        expires_at: i64,
     }
     let body = serde_json::to_vec(&Exchange { code: &code, code_verifier: &verifier }).expect("serializes");
     let (status, answer) = source.post("auth/exchange", None, "application/json", &body)?;
     if status != 200 {
-        return Err(sign_in_failed(server_said(status, &answer)));
+        return Err(sign_in_failed(Refusal::new(status, &answer).reason()));
     }
     let signed: Signed = serde_json::from_slice(&answer).map_err(sign_in_failed)?;
-    Ok(Session { token: signed.token, login: signed.user.login })
+    Ok(Session { token: signed.token, login: signed.user.login, expires_at: signed.expires_at })
 }
 
 /// The one-time code the browser brings back to our port.
@@ -228,24 +307,20 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The server's reason: what its scan found, with the files, else its error message.
-fn server_said(status: u16, answer: &[u8]) -> String {
-    let value: serde_json::Value = serde_json::from_slice(answer).unwrap_or_default();
-    let message = value["error"]["message"].as_str().map(str::to_string);
-    let found = value["scan"]["violations"].as_array().map(|all| {
-        all.iter()
-            .filter_map(|v| Some(format!("{}: {}", v["path"].as_str()?, v["message"].as_str()?)))
-            .collect::<Vec<_>>()
-            .join("; ")
-    });
-    found.filter(|found| !found.is_empty()).or(message).unwrap_or_else(|| format!("the server answered {status}"))
-}
-
 /// What one request carries at most: the Workshop's server stands behind Cloudflare, which passes 100 MB.
 const PART: usize = 64 << 20;
 
-/// Packs the mod in `folder` and sends it: a new mod, or a new version of one of ours.
+/// [`send`], with a refusal as an error.
 pub fn publish(server: &str, session: &Session, folder: &Path, job: &Job) -> Result<Published> {
+    match send(server, session, folder, job)? {
+        Sent::Taken(published) => Ok(published),
+        Sent::Refused(refused) => Err(CoreError::new(E_PUBLISH, refused.reason())),
+    }
+}
+
+/// Packs the mod in `folder` and sends it: a new mod, or a new version of one of ours. A large one goes in parts,
+/// with progress told and `job`'s cancel heard between them.
+pub fn send(server: &str, session: &Session, folder: &Path, job: &Job) -> Result<Sent> {
     let failed = |why: String| CoreError::new(E_PUBLISH, why);
     let manifest = Manifest::load(folder)?;
     let package = std::env::temp_dir().join(format!("gt-beyond-publish-{}.gtmod", nonce()));
@@ -267,7 +342,10 @@ pub fn publish(server: &str, session: &Session, folder: &Path, job: &Job) -> Res
         }
     } else {
         // Asked first: the server says "there already" only once all of it has arrived.
-        let known = mine(server, session, job)?.iter().any(|sent| sent.id == manifest.id);
+        let known = match submissions(server, session, job)? {
+            Ok(sent) => sent.iter().any(|sent| sent.id == manifest.id),
+            Err(refused) => return Ok(Sent::Refused(refused)),
+        };
         let path = if known { versions.as_str() } else { "mods" };
         (status, answer) = (0, Vec::new());
         for (number, part) in bytes.chunks(PART).enumerate() {
@@ -281,15 +359,15 @@ pub fn publish(server: &str, session: &Session, folder: &Path, job: &Job) -> Res
         }
     }
     if !matches!(status, 200 | 201) {
-        return Err(failed(server_said(status, &answer)));
+        return Ok(Sent::Refused(Refusal::new(status, &answer)));
     }
     let review: Review = serde_json::from_slice(&answer).map_err(|e| failed(e.to_string()))?;
-    Ok(Published {
+    Ok(Sent::Taken(Published {
         id: manifest.id,
         version: manifest.version,
         review_state: review.review_state,
         review_reason: review.review_reason,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -325,8 +403,9 @@ mod tests {
         // As `repo-server` answers a mod whose texts are damaged.
         let answer = br#"{"error": {"code": "scan_rejected", "message": "package failed the upload security scan"},
             "scan": {"ok": false, "violations": [{"path": "texts/en.json", "code": "E_SCAN_TEXTS", "message": "'a' must be a text"}]}}"#;
-        assert_eq!(server_said(422, answer), "texts/en.json: 'a' must be a text");
-        assert_eq!(server_said(409, br#"{"error": {"code": "quota_bytes", "message": "too much"}}"#), "too much");
-        assert_eq!(server_said(502, b"<html>"), "the server answered 502");
+        let said = |status, answer: &[u8]| Refusal::new(status, answer).reason();
+        assert_eq!(said(422, answer), "texts/en.json: 'a' must be a text");
+        assert_eq!(said(409, br#"{"error": {"code": "quota_bytes", "message": "too much"}}"#), "too much");
+        assert_eq!(said(502, b"<html>"), "the server answered 502");
     }
 }

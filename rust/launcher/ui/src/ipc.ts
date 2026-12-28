@@ -154,6 +154,8 @@ export interface UpdateReport {
   ask: PermissionPrompt | null;
   /** Mods switched off because the server took their version back. */
   pulled?: string[];
+  /** Mods brought in by the updates that the Workshop's owner has not signed. */
+  unsigned?: string[];
   offline: boolean;
   /** Updates waiting for a yes: they change more than the version in use. */
   widened?: Widening[];
@@ -165,6 +167,8 @@ export interface Widening {
   name: string;
   version: string;
   areas: string[];
+  /** The Workshop's owner has not signed it. */
+  unsigned?: boolean;
 }
 
 /** How a run of the game ended. */
@@ -378,7 +382,8 @@ export interface Named {
 export interface ClashCard {
   first: Named;
   second: Named;
-  kind: "declared" | "script" | "row" | "file";
+  /** "picture", "sound", "model" and "engine": both replace the same, `second` wins and the game starts all the same. */
+  kind: "declared" | "script" | "row" | "file" | "picture" | "sound" | "model" | "engine";
   what: string;
 }
 
@@ -409,7 +414,8 @@ export const shareCode = (preset: string): Promise<string> => window.__TAURI__.c
 export const previewCode = (code: string): Promise<SharedCard[]> =>
   window.__TAURI__.core.invoke("preview_code", { code });
 
-export const applyCode = (code: string, name: string, copyFrom: string | null): Promise<string> =>
+/** The new preset, and the names of its mods that the Workshop's owner has not signed. */
+export const applyCode = (code: string, name: string, copyFrom: string | null): Promise<{ id: string; unsigned: string[] }> =>
   window.__TAURI__.core.invoke("apply_code", { code, name, copyFrom });
 
 export const clashes = (preset: string): Promise<ClashCard[]> => window.__TAURI__.core.invoke("clashes", { preset });
@@ -456,6 +462,8 @@ export interface RemoteCard {
   areas?: string[] | null;
   /** Who sent it, by GitHub name; missing from an older server. */
   publisher?: string | null;
+  /** Where the mod says its models and pictures come from. */
+  source?: string | null;
   /** The version the preset runs. */
   installed: string | null;
   update: boolean;

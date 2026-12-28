@@ -24,8 +24,8 @@ fi
 
 # The workspace members each repository has (rust/Cargo.toml).
 declare -A members=(
-    [GT-Beyond]='"gtcore", "gt-build", "launcher"'
-    [GT-PSP-Decomp]='"gtcore", "gtts-vm", "gtts-vm-ffi", "gtmod", "repo-server", "ptr32", "r9", "hdart"'
+    [GT-Beyond]='"gtcar", "gtcore", "workshop-client", "gt-build", "launcher"'
+    [GT-PSP-Decomp]='"gtcar", "gtcore", "workshop-client", "gtts-vm", "gtts-vm-ffi", "gtmod", "repo-server", "ptr32", "r9", "hdart"'
 )
 
 status=0

@@ -8,7 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use gtcore::{CoreError, Manifest, Result, sha256_hex};
 
-use crate::source::E_CHECKSUM;
+use workshop_client::source::E_CHECKSUM;
 use crate::state::E_INSTALL_IO;
 
 fn io_err(path: &Path, e: std::io::Error) -> CoreError {

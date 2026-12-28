@@ -16,12 +16,12 @@ use gtcore::recipe::Recipe;
 use gtcore::saves::{find_psp_saves, import_saves, recover_saves, reset_saves};
 use gtcore::settings::Settings;
 use gtcore::job::Job;
-use gtcore::{CoreError, E_DEP_MISSING, Manifest, Result};
+use gtcore::{CoreError, E_CAR_ID, E_DEP_MISSING, Manifest, Result, car_numbers};
 
 use crate::lock::{DirLock, Held, lock_data_dir, lock_game, stay};
 use crate::integrity::{self, installed_sha};
 use crate::play::{PadCtl, PlayOutcome, WindowCtl, play};
-use crate::source::{HttpSource, RemoteVersion};
+use workshop_client::source::{HttpSource, RemoteVersion};
 use crate::update::pin_of;
 
 pub const E_PERMISSION_DENIED: &str = "E_PERMISSION_DENIED";
@@ -30,9 +30,6 @@ pub const E_INSTALL_IO: &str = "E_INSTALL_IO";
 pub const E_INSTALL_DENIED: &str = "E_INSTALL_DENIED";
 pub const E_LAUNCHER_IO: &str = "E_LAUNCHER_IO";
 pub const E_PROFILE_UNKNOWN: &str = "E_PROFILE_UNKNOWN";
-
-/// The Workshop server the launcher starts with; the player may change or clear it.
-pub const DEFAULT_SERVER: &str = "https://gt.android-dev-network.win";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LauncherPaths {
@@ -292,7 +289,7 @@ impl LauncherState {
             LauncherFile {
                 schema: "gt.launcher.v1".to_string(),
                 active_profile: VANILLA_ID.to_string(),
-                server: DEFAULT_SERVER.to_string(),
+                server: workshop_client::DEFAULT_SERVER.to_string(),
                 car: String::new(),
                 music_volume: full(),
                 menu_volume: full(),
@@ -705,7 +702,28 @@ impl LauncherState {
         let profile = self.active_profile_config()?;
         let (mut seen, mut order) = (BTreeSet::new(), Vec::new());
         self.collect_needed(&profile, mod_id, None, &mut seen, &mut order)?;
+        self.refuse_car_twice(&profile, &order)?;
         Ok(order)
+    }
+
+    /// Two mods that add a car of one id cannot both be on: refuses `coming` when one of them would.
+    fn refuse_car_twice(&self, profile: &ProfileConfig, coming: &[Manifest]) -> Result<()> {
+        let mut cars = BTreeMap::new();
+        let stays = |id: &&String| coming.iter().all(|m| m.id != **id);
+        for m in profile.enabled.iter().filter(stays).filter_map(|id| self.running(profile, id)) {
+            cars.extend(car_numbers::new_ids(m).cars.into_iter().map(|car| (car, m)));
+        }
+        for m in coming {
+            for car in car_numbers::new_ids(m).cars {
+                if let Some(other) = cars.insert(car.clone(), m) {
+                    let (first, second) = (&other.name, &m.name);
+                    let message =
+                        format!("mods '{first}' and '{second}' both add the car '{car}'; only one of the two can be on");
+                    return Err(CoreError::new(E_CAR_ID, message).with_mod(&m.id));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn collect_needed(
@@ -853,6 +871,8 @@ impl LauncherState {
                     "on": profile.enabled.contains(&m.id),
                     // Only the launcher asks for a permission.
                     "allowed": self.grants.granted(&m.id, m),
+                    // The page refuses to switch on a second mod with one of these.
+                    "cars": car_numbers::new_ids(m).cars,
                     "areas": gtcore::areas::of_dir(Path::new(&m.root)),
                     "path": m.root.replace('\\', "/"),
                 })

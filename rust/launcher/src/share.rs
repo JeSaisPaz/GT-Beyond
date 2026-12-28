@@ -9,7 +9,7 @@ use gtcore::manifest::is_release_version;
 use gtcore::{CoreError, Result, resolve};
 
 use crate::integrity::installed_sha;
-use crate::source::{E_MOD_UNAVAILABLE, ModSource, RemoteVersion};
+use workshop_client::source::{E_MOD_UNAVAILABLE, ModSource, RemoteVersion};
 use crate::state::LauncherState;
 use crate::update::{
     MAX_MODS, Staging, backup, changeable, check_id, check_remote, freeze_pins, is_sha256,
@@ -173,8 +173,9 @@ pub fn plan_share(code: &str, src: &dyn ModSource, library: &Library) -> Result<
 }
 
 /// Make the active preset hold exactly the mods of `plan`, downloading what is
-/// missing. Its save is backed up first.
-pub fn apply_share(plan: &SharePlan, src: &dyn ModSource, state: &mut LauncherState) -> Result<()> {
+/// missing. Its save is backed up first. Returns the names of the downloaded mods
+/// that the Workshop's owner has not signed.
+pub fn apply_share(plan: &SharePlan, src: &dyn ModSource, state: &mut LauncherState) -> Result<Vec<String>> {
     if !plan.unavailable.is_empty() {
         let list: Vec<String> = plan.unavailable.iter().map(|m| format!("{} {}", m.id, m.version)).collect();
         return Err(CoreError::new(E_MOD_UNAVAILABLE, format!("not available: {}", list.join(", "))));
@@ -204,6 +205,7 @@ pub fn apply_share(plan: &SharePlan, src: &dyn ModSource, state: &mut LauncherSt
     // unless the preset can then be started.
     resolve(&manifests, &[], "")?;
     freeze_pins(state)?;
+    let unsigned = manifests.iter().filter(|m| staging.unsigned(m)).map(|m| m.name.clone()).collect();
     staging.commit(state, &manifests)?;
     backup(state, &preset.id)?;
     let mut preset = state.active_profile_config()?;
@@ -222,5 +224,5 @@ pub fn apply_share(plan: &SharePlan, src: &dyn ModSource, state: &mut LauncherSt
         .collect();
     // Stops at the first mod the player has to be asked about.
     let _ = added.iter().all(|m| state.require_permission(m));
-    Ok(())
+    Ok(unsigned)
 }
