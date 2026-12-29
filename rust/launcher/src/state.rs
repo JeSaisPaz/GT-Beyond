@@ -249,7 +249,8 @@ impl LauncherState {
         Self::load(paths, active_profile_override, Some(lock))
     }
 
-    /// For commands that only report: works while another launcher is open.
+    /// For commands that only report: works while another launcher is open. A launch plan still writes the files it
+    /// names, whole: `gtmod dev` and the test tools start the game by the plan alone.
     pub fn open_read_only(paths: LauncherPaths, active_profile_override: Option<String>) -> Result<Self> {
         Self::load(paths, active_profile_override, None)
     }
@@ -551,6 +552,10 @@ impl LauncherState {
         let manifest = Manifest::load(source)?;
         manifest.check_api()?;
         Self::scan_undeclared_permissions(&manifest)?;
+        if manifest.version.to_ascii_lowercase().ends_with(".sha256") {
+            // The name of another version's checksum file (`integrity.rs`).
+            return Err(CoreError::new(E_INSTALL_DENIED, format!("version '{}' must not end in .sha256", manifest.version)));
+        }
         let id_dir = self.paths.mods_dir.join(&manifest.id);
         let installed_dir = id_dir.join(&manifest.version);
         if source == installed_dir || source == id_dir {
@@ -562,16 +567,26 @@ impl LauncherState {
         // Before anything is replaced: the player's yes was for what is installed now.
         self.forget_grant(&manifest.id);
         self.save_grants()?;
-        // What is installed now did not come from a package.
-        let _ = fs::remove_file(id_dir.join(format!("{}.sha256", manifest.version)));
         fs::create_dir_all(&id_dir)
             .map_err(|e| CoreError::new(E_INSTALL_IO, format!("{}: {e}", id_dir.display())))?;
-        if installed_dir.exists() {
-            fs::remove_dir_all(&installed_dir)
-                .map_err(|e| CoreError::new(E_INSTALL_IO, format!("{}: {e}", installed_dir.display())))?;
+        // The old one is only set aside until the new one is in its place.
+        let old = self.paths.mods_dir.join(format!(".replaced-{}-{}", manifest.id, std::process::id()));
+        let _ = fs::remove_dir_all(&old);
+        let replaces = installed_dir.exists();
+        let mut swapped = if replaces { fs::rename(&installed_dir, &old) } else { Ok(()) };
+        if swapped.is_ok() {
+            swapped = fs::rename(&staging, &installed_dir);
+            if swapped.is_err() && replaces {
+                let _ = fs::rename(&old, &installed_dir);
+            }
         }
-        fs::rename(&staging, &installed_dir)
-            .map_err(|e| CoreError::new(E_INSTALL_IO, format!("{}: {e}", installed_dir.display())))?;
+        swapped.map_err(|e| {
+            let _ = fs::remove_dir_all(&staging);
+            CoreError::new(E_INSTALL_IO, format!("{}: {e}", installed_dir.display()))
+        })?;
+        // What is installed now did not come from a package.
+        let _ = fs::remove_file(id_dir.join(format!("{}.sha256", manifest.version)));
+        let _ = fs::remove_dir_all(&old);
         let installed_manifest = Manifest::load(&installed_dir)?;
         let permissions = installed_manifest.permissions.clone();
         let requires_prompt = installed_manifest.needs_permission();

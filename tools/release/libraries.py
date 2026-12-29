@@ -22,6 +22,18 @@ def run(*command):
     return subprocess.run(command, capture_output=True, text=True).stdout
 
 
+def owners(said):
+    """The package of each file `dpkg -S` found."""
+    owner = {}
+    for line in said.splitlines():
+        package, _, path = line.partition(": ")
+        package = package.split(",")[0]
+        # "diversion by dash from: /bin/sh" names no package.
+        if " " not in package:
+            owner.setdefault(path.rpartition("/")[2], package)
+    return owner
+
+
 def main():
     appdir, out = Path(sys.argv[1]), Path(sys.argv[2])
     names = sorted({f.name for f in (appdir / "usr").rglob("*")
@@ -29,10 +41,7 @@ def main():
                     and not any(fnmatch(f.name, p) for p in OURS)})
     if not names:
         sys.exit(f"libraries: no library under {appdir}/usr")
-    owner = {}
-    for line in run("dpkg", "-S", *(f"*/{n}" for n in names)).splitlines():
-        package, _, path = line.partition(": ")
-        owner.setdefault(path.rpartition("/")[2], package.split(",")[0])
+    owner = owners(run("dpkg", "-S", *(f"*/{n}" for n in names)))
     missing = [n for n in names if n not in owner]
     if missing:
         sys.exit("libraries: no package owns " + " ".join(missing))

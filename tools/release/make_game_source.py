@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Collects the game source gt-build compiles: the units of tools/native/build_game.py (x64/windows), their
-headers, the generated link inputs and the host, described by source.json. data/ holds what the host reads besides
+headers, the generated link inputs and the host, described by source.json; notices.json has the licences of what the
+host links. data/ holds what the host reads besides
 the disc (fonts, GE reciprocal tables, and in run/ the mod schemas); gt-build copies it into the build folder.
 
   make_game_source.py --checkout DIR --gen DIR/link/gen --host gt_native [...] --recip recip_tables.txt
@@ -17,9 +18,11 @@ import json
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
+from notices import game_notices
 
 GROUP = 32  # build_game.py --group
 
@@ -37,6 +40,9 @@ def main():
                     help="the system --host is for (default: this one)")
     args = ap.parse_args()
     root, out = args.checkout.resolve(), args.out.resolve()
+    # All of it is packed: nothing of an earlier run, or of one that failed, may be in it.
+    if out.exists() and any(out.iterdir()):
+        sys.exit(f"{out} is not empty")
     spec = importlib.util.spec_from_file_location("build_game", root / "tools/native/build_game.py")
     game = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(game)
@@ -105,6 +111,8 @@ def main():
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, target)
     shutil.rmtree(tmp)
+    # For bundle.py. Not in the version: other words are no reason to build the game again.
+    (out / "notices.json").write_text(json.dumps(game_notices(root)))
     (out / "source.json").write_text(json.dumps({"version": digest.hexdigest()[:16], "units": units, "flags": flags,
                                                   "link": link, "host": {system: host}}))
     print(f"{sum(len(u) for u, _ in units)} files in {len(units)} units, {len(files)} files copied, version {digest.hexdigest()[:16]}")

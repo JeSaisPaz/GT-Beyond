@@ -49,6 +49,14 @@ def without_building_folders(env, folders, c_too):
             env[variable] = " ".join(filter(None, [env.get(variable), *prefix]))
 
 
+def tauri_command(given):
+    """The Tauri tool as rust/launcher/ui/package-lock.json pins it by its hash, or another one that is `given`."""
+    command = shlex.split(given or "tauri")
+    command[0] = shutil.which(command[0], path=os.pathsep.join([str(LAUNCHER / "ui/node_modules/.bin"), os.environ["PATH"]])) \
+        or sys.exit(f"no {command[0]}: run `npm ci --prefix rust/launcher/ui`")
+    return command
+
+
 def main():
     pins = dict(line.split("=", 1) for line in (ROOT / "tools/release/pins.env").read_text().splitlines()
                 if line and not line.startswith("#"))
@@ -56,7 +64,7 @@ def main():
     ap.add_argument("--game-source", required=True, type=Path)
     ap.add_argument("--zig", required=True, type=Path)
     ap.add_argument("--ffmpeg", required=True, type=Path)
-    ap.add_argument("--tauri", default=f"npx --yes @tauri-apps/cli@{pins['TAURI_CLI_VERSION']}")
+    ap.add_argument("--tauri", help="another Tauri command than the pinned one")
     ap.add_argument("--windows", action="store_true", help="cross-build the Windows installer")
     args = ap.parse_args()
 
@@ -70,8 +78,9 @@ def main():
     # Python 3.10 of Ubuntu 22.04 has no hashlib.file_digest.
     if hashlib.sha256(args.zig.read_bytes()).hexdigest() != pinned:
         sys.exit(f"{args.zig} is not the Zig pinned in tools/release/pins.env")
-    if not (args.game_source / "source.json").is_file():
-        sys.exit(f"{args.game_source} has no source.json (tools/release/make_game_source.py)")
+    for name in ("source.json", "notices.json"):
+        if not (args.game_source / name).is_file():
+            sys.exit(f"{args.game_source} has no {name} (tools/release/make_game_source.py)")
 
     shutil.rmtree(STAGE, ignore_errors=True)
     STAGE.mkdir(parents=True)
@@ -102,13 +111,16 @@ def main():
     shutil.copy2(args.ffmpeg / f"bin/gt-at3wav{exe}", STAGE / f"gt-at3wav-{triple}{exe}")
 
     licences = [STAGE / "zig/LICENSE", *sorted((STAGE / "game-source/data/game/fonts").glob("OFL*"))]
-    licences += sorted(args.ffmpeg.resolve().parent.glob("ffmpeg-*/COPYING.LGPLv2.1"))
+    ffmpeg_licence = sorted(args.ffmpeg.resolve().parent.glob("ffmpeg-*/COPYING.LGPLv2.1"))
+    if not ffmpeg_licence:
+        sys.exit(f"no ffmpeg-*/COPYING.LGPLv2.1 beside {args.ffmpeg}: its libraries are not shipped without it")
+    licences += ffmpeg_licence
     if windows:
         licences.append(ROOT / "tools/release/zlib/LICENSE")  # in the game host
         licences += sorted((ROOT / "tools/release/webview2").iterdir())
-    if not (LAUNCHER / "ui/node_modules").is_dir():
-        run(shutil.which("npm"), "ci", "--prefix", LAUNCHER / "ui")
-    run(sys.executable, ROOT / "tools/release/notices.py", STAGE / "THIRD_PARTY_NOTICES.txt", *licences)
+    # Always: what lies there may be of another version than the lock file.
+    run(shutil.which("npm"), "ci", "--prefix", LAUNCHER / "ui")
+    run(sys.executable, ROOT / "tools/release/notices.py", STAGE / "THIRD_PARTY_NOTICES.txt", STAGE / "game-source/notices.json", *licences)
 
     # Keys are relative to rust/launcher, values are places in the download's resource folder.
     resources = {
@@ -142,9 +154,7 @@ def main():
 
     # Tauri looks for it before build.rs fills it.
     (LAUNCHER / "ui/dist").mkdir(exist_ok=True)
-    command = shlex.split(args.tauri)
-    command[0] = shutil.which(command[0]) or command[0]
-    run(*command, "build", "--verbose", "--bundles", "nsis" if windows else "appimage", *to_target, "--config", "stage/tauri.release.json",
+    run(*tauri_command(args.tauri), "build", "--verbose", "--bundles", "nsis" if windows else "appimage", *to_target, "--config", "stage/tauri.release.json",
         cwd=LAUNCHER, env=env)
 
 

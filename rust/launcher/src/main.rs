@@ -113,10 +113,12 @@ fn parse_args(args: &[String]) -> std::result::Result<Cli, String> {
             "--disable-mod" => cli.commands.push(Command::DisableMod(next(&mut i, arg)?)),
             "--install-recipe" => {
                 let recipe = PathBuf::from(next(&mut i, arg)?);
-                next(&mut i, "--source")?; // the flag's own name, then its value
-                let source = PathBuf::from(next(&mut i, "--source")?);
-                next(&mut i, "--mod-id")?;
-                let mod_id = next(&mut i, "--mod-id")?;
+                let mut value_of = |flag: &str| match next(&mut i, flag)? == flag {
+                    true => next(&mut i, flag),
+                    false => Err(format!("--install-recipe FILE is followed by --source PATH --mod-id ID, not by '{}'", args[i])),
+                };
+                let source = PathBuf::from(value_of("--source")?);
+                let mod_id = value_of("--mod-id")?;
                 cli.commands.push(Command::InstallRecipe { recipe, source, mod_id });
             }
             "-h" | "--help" => return Err(usage().to_string()),

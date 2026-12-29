@@ -191,9 +191,13 @@ impl Staging {
     /// again, and the server need not send it twice.
     pub(crate) fn or_keep<T>(&self, result: Result<T>) -> Result<T> {
         if result.as_ref().is_err_and(interrupted) {
-            (0..self.mods.len()).for_each(|number| self.keep(number));
+            self.keep_all();
         }
         result
+    }
+
+    pub(crate) fn keep_all(&self) {
+        (0..self.mods.len()).for_each(|number| self.keep(number));
     }
 
     /// The package checksum of a manifest that `fetch` returned.
@@ -365,17 +369,6 @@ pub struct Coming {
     pub unsigned: bool,
 }
 
-/// What [`add_with_dependencies`] would add, so that the player can be told first. The downloads are checked and
-/// kept for it; nothing is installed. What each mod changes is worked out from its files, not taken from the server.
-pub fn plan_add(src: &dyn ModSource, state: &mut LauncherState, id: &str) -> Result<Vec<Coming>> {
-    let Some((_, staging, order)) = prepare_add(src, state, id)? else {
-        return Ok(Vec::new());
-    };
-    let coming = order.iter().map(|m| Coming { unsigned: staging.unsigned(m), ..coming(m) }).collect();
-    staging.commit(state, &[])?;
-    Ok(coming)
-}
-
 /// The mod in the package file, and what it changes. Nothing is installed.
 pub fn plan_file(state: &LauncherState, package: &Path) -> Result<Coming> {
     let staging = Staging::new(&state.paths.mods_dir)?;
@@ -394,65 +387,57 @@ fn coming(m: &Manifest) -> Coming {
     }
 }
 
-/// The downloads and load order of adding `id` to the active preset, checked; `None` when it has the mod.
-fn prepare_add(
-    src: &dyn ModSource,
-    state: &mut LauncherState,
-    id: &str,
-) -> Result<Option<(ProfileConfig, Staging, Vec<Manifest>)>> {
-    check_id(id)?;
-    let profile = state.active_profile_config()?;
-    changeable(&profile)?;
-    if profile.enabled.iter().any(|e| e == id) {
-        return Ok(None);
-    }
-    let Some(latest) = src.latest(id)? else {
-        return Err(CoreError::new(E_MOD_UNAVAILABLE, format!("the mod server has no mod '{id}'")).with_mod(id));
-    };
-    check_remote(&latest, id)?;
-    let mut staging = Staging::new(&state.paths.mods_dir)?;
-    let order = closure(src, (&state.library, &state.grants), &profile.enabled, &mut staging, &latest)?;
-    if profile.enabled.len() + order.len() > MAX_MODS {
-        return Err(CoreError::new(E_SOURCE, format!("a preset holds at most {MAX_MODS} mods")));
-    }
-    // Nothing is installed or saved unless the preset can then be started.
-    let mut result = select(&profile, &state.library)?;
-    result.extend_from_slice(&order);
-    resolve(&result, &[], "")?;
-    Ok(Some((profile, staging, order)))
-}
-
-/// Add mod `id` and what it needs to the active preset, at the server's newest
-/// versions. Returns what was downloaded, in load order. Permissions are asked
-/// through `pending_prompt`; the launch plan refuses a mod until granted.
+/// Add mod `id` and what it needs to the active preset, at the server's newest versions ([`Addition::install`]).
 pub fn add_with_dependencies(
     src: &dyn ModSource,
     state: &mut LauncherState,
     id: &str,
 ) -> Result<Vec<RemoteVersion>> {
-    let Some((mut profile, staging, order)) = prepare_add(src, state, id)? else {
-        return Ok(Vec::new());
-    };
-    freeze_pins(state)?;
-    let downloaded = staging.commit(state, &order)?;
-    backup(state, &profile.id)?;
-    profile = state.active_profile_config()?;
-    let mut added = Vec::new();
-    for m in &order {
-        let Some(installed) = state.library.get(&m.id, Some(&m.version)) else {
-            return Err(CoreError::new(crate::state::E_INSTALL_IO, format!("'{}' did not install", m.id)));
-        };
-        profile.enable(&m.id);
-        profile.pins.insert(m.id.clone(), pin_of(installed));
-        added.push(installed.clone());
+    match UpdateCheck::new(state, &state.active_profile)?.add(src, id)? {
+        Some(found) => found.install(state),
+        None => Ok(Vec::new()),
     }
-    state.store.save(&profile)?;
-    // Stops at the first mod the player has to be asked about.
-    let _ = added.iter().all(|m| state.require_permission(m));
-    Ok(order
-        .iter()
-        .filter_map(|m| downloaded.iter().find(|v| v.id == m.id && v.version == m.version).cloned())
-        .collect())
+}
+
+/// A mod and what it needs, checked and waiting beside the library, in load order.
+pub struct Addition {
+    check: UpdateCheck,
+    staging: Staging,
+    order: Vec<Manifest>,
+}
+
+impl Addition {
+    /// Takes the mods into the library and the preset. Returns what was downloaded, in load order. Permissions are
+    /// asked through `pending_prompt`; the launch plan refuses a mod until granted.
+    pub fn install(self, state: &mut LauncherState) -> Result<Vec<RemoteVersion>> {
+        let Self { check, staging, order } = self;
+        if let Err(e) = check.same_library(state).and_then(|()| {
+            if state.active_profile_config()? == check.profile { Ok(()) } else { Err(changed()) }
+        }) {
+            staging.keep_all();
+            return Err(e);
+        }
+        freeze_pins(state)?;
+        let downloaded = staging.commit(state, &order)?;
+        backup(state, &check.profile.id)?;
+        let mut profile = state.active_profile_config()?;
+        let mut added = Vec::new();
+        for m in &order {
+            let Some(installed) = state.library.get(&m.id, Some(&m.version)) else {
+                return Err(CoreError::new(crate::state::E_INSTALL_IO, format!("'{}' did not install", m.id)));
+            };
+            profile.enable(&m.id);
+            profile.pins.insert(m.id.clone(), pin_of(installed));
+            added.push(installed.clone());
+        }
+        state.store.save(&profile)?;
+        // Stops at the first mod the player has to be asked about.
+        let _ = added.iter().all(|m| state.require_permission(m));
+        Ok(order
+            .iter()
+            .filter_map(|m| downloaded.iter().find(|v| v.id == m.id && v.version == m.version).cloned())
+            .collect())
+    }
 }
 
 /// The update that comes before a game, from the server at `url`; the caller starts the game whatever the answer.
@@ -580,13 +565,21 @@ pub fn update_preset_accepting(
     check.download(src)?.install(state, accepted)
 }
 
-/// What an update needs to know of the launcher. It is read while the launcher is held; [`Self::download`] then
-/// waits for the server without it, and [`Downloaded::install`] takes it again. No file stays open in between.
+/// What a download needs to know of the launcher. It is read while the launcher is held; [`Self::download`],
+/// [`Self::add`] and `share::fetch_share` then wait for the server without it, and what they return takes it again to
+/// install. No file stays open in between.
 pub struct UpdateCheck {
     profile: ProfileConfig,
-    library: Library,
+    pub library: Library,
     grants: PermissionBook,
-    mods_dir: PathBuf,
+    pub(crate) mods_dir: PathBuf,
+}
+
+/// The library or the preset is no longer the one a download was made for.
+pub const E_CHANGED: &str = "E_CHANGED";
+
+fn changed() -> CoreError {
+    CoreError::new(E_CHANGED, "the mods were changed during the download; try again")
 }
 
 /// The updates of a preset, checked and waiting beside the library.
@@ -608,6 +601,45 @@ impl UpdateCheck {
             grants: state.grants.clone(),
             mods_dir: state.paths.mods_dir.clone(),
         })
+    }
+
+    /// Refuses when another mod was installed or removed since.
+    pub(crate) fn same_library(&self, state: &LauncherState) -> Result<()> {
+        if state.paths.mods_dir == self.mods_dir && state.library.mods == self.library.mods { Ok(()) } else { Err(changed()) }
+    }
+
+    /// Downloads and checks mod `id` and what it needs, at the server's newest versions; `None` when the preset has it.
+    pub fn add(self, src: &dyn ModSource, id: &str) -> Result<Option<Addition>> {
+        check_id(id)?;
+        changeable(&self.profile)?;
+        if self.profile.enabled.iter().any(|e| e == id) {
+            return Ok(None);
+        }
+        let Some(latest) = src.latest(id)? else {
+            return Err(CoreError::new(E_MOD_UNAVAILABLE, format!("the mod server has no mod '{id}'")).with_mod(id));
+        };
+        check_remote(&latest, id)?;
+        let mut staging = Staging::new(&self.mods_dir)?;
+        let order = closure(src, (&self.library, &self.grants), &self.profile.enabled, &mut staging, &latest)?;
+        if self.profile.enabled.len() + order.len() > MAX_MODS {
+            return Err(CoreError::new(E_SOURCE, format!("a preset holds at most {MAX_MODS} mods")));
+        }
+        // Nothing is installed or saved unless the preset can then be started.
+        let mut result = select(&self.profile, &self.library)?;
+        result.extend_from_slice(&order);
+        resolve(&result, &[], "")?;
+        Ok(Some(Addition { check: self, staging, order }))
+    }
+
+    /// What [`Self::add`] would bring, so that the player can be told first. The downloads are checked and kept for it;
+    /// nothing is installed. What each mod changes is worked out from its files, not taken from the server.
+    pub fn plan_add(self, src: &dyn ModSource, id: &str) -> Result<Vec<Coming>> {
+        let Some(Addition { staging, order, .. }) = self.add(src, id)? else {
+            return Ok(Vec::new());
+        };
+        let coming = order.iter().map(|m| Coming { unsigned: staging.unsigned(m), ..coming(m) }).collect();
+        staging.keep_all();
+        Ok(coming)
     }
 
     /// [`Self::download`] from the server at `url`, for at most `PLAY_UPDATE_DEADLINE`.

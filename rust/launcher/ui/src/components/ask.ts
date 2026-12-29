@@ -183,6 +183,7 @@ const PROBLEMS: Record<string, string> = {
   E_PLAY_SPAWN: "error.play",
   E_SIGN_IN: "error.signin",
   E_PUBLISH: "error.publish",
+  E_GITHUB_NEEDED: "error.github",
   E_PROFILE_EXISTS: "error.exists",
 };
 
@@ -201,6 +202,8 @@ export function problem(lang: Lang, error: unknown): string {
     const [, first, second, car] = /mods '(.+)' and '(.+)' both add the car '([^']+)'/.exec(message ?? "") ?? [];
     return t(lang, key, { first: first ?? "?", second: second ?? "?", car: car ?? "?" });
   }
+  // The message is the address of the account page.
+  if (key === "error.github") return t(lang, key, { address: message ?? "" });
   if (key !== "error.unavailable") return t(lang, key);
   // The list of mods that cannot be had: "not available: gone 2.0.0", or "the mod server has no mod 'x'".
   const list = (message ?? "")

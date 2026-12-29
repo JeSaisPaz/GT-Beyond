@@ -50,6 +50,10 @@ async function load(): Promise<Compiler> {
 
 /** `lang`: the TypeScript diagnostics' language ("en", "fr", "es" or "zh"). */
 export async function compile(source: string, lang = "en"): Promise<Compiled> {
-  loading ??= load();
+  // One that failed is not kept: the next check tries again.
+  loading ??= load().catch((error: unknown) => {
+    loading = null;
+    throw error;
+  });
   return (await loading).compileScript(source, await diagnostics(lang));
 }

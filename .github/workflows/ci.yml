@@ -8,6 +8,21 @@ permissions:
   contents: read
 
 jobs:
+  # The installer builds and starts the game with the same code, on another file system and with other processes.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - run: git config --global core.autocrlf false # the tests compare files byte for byte
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: rustup toolchain install stable --profile minimal; rustup default stable
+      - run: npm ci --prefix rust/launcher/ui
+      - name: Rust tests
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p gtcore -p workshop-client -p gt-build -p launcher
   test:
     runs-on: ubuntu-22.04
     steps:

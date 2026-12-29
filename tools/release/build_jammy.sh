@@ -17,7 +17,6 @@ docker build -q --target build -t gtbeyond-jammy-build - <"$repo/tools/release/j
 rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 node_bin=$(dirname "$(node -p process.execPath)")
-tauri=$(sed -n 's/^TAURI_CLI_VERSION=//p' "$repo/tools/release/pins.env")
 
 in_jammy() {
     docker run --rm --user "$(id -u):$(id -g)" --shm-size=1g \
@@ -31,7 +30,7 @@ in_jammy() {
 
 mkdir -p "$cargo_home/git"
 rm -rf "$work/target/release/bundle"
-in_jammy nice -n 19 python3 tools/release/bundle.py --tauri "npx --yes @tauri-apps/cli@$tauri" "$@"
+in_jammy nice -n 19 python3 tools/release/bundle.py "$@"
 
 # Every program and library the download carries, the game's host among them.
 in_jammy bash -c '

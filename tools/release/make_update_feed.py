@@ -14,11 +14,11 @@ import base64
 import datetime
 import json
 import re
-import shlex
-import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from bundle import tauri_command
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASES = "https://github.com/JeSaisPaz/GT-Beyond/releases/download"
@@ -61,14 +61,12 @@ def sign(tauri, key, version, file, public):
 
 
 def main():
-    pins = dict(line.split("=", 1) for line in (ROOT / "tools/release/pins.env").read_text().splitlines()
-                if line and not line.startswith("#"))
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", type=Path)
     ap.add_argument("--notes", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--key", type=Path, default=Path.home() / ".config/gt-beyond/update.key")
-    ap.add_argument("--tauri", default=f"npx --yes @tauri-apps/cli@{pins['TAURI_CLI_VERSION']}")
+    ap.add_argument("--tauri", help="another Tauri command than the pinned one (npm ci --prefix rust/launcher/ui)")
     ap.add_argument("--base-url", help="where the files are had, for a test (the release on GitHub)")
     args = ap.parse_args()
 
@@ -76,8 +74,7 @@ def main():
     version, public = config["version"], config["plugins"]["updater"]["pubkey"]
     if not args.key.is_file():
         sys.exit(f"no key at {args.key}")
-    tauri = shlex.split(args.tauri)
-    tauri[0] = shutil.which(tauri[0]) or tauri[0]
+    tauri = tauri_command(args.tauri)
 
     files = {}
     for platform, ending in PLATFORMS.items():

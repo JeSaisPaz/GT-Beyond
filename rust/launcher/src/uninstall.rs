@@ -14,9 +14,13 @@ pub const E_UNINSTALL_IO: &str = "E_UNINSTALL_IO";
 
 /// Folders and files of the data folder that hold nothing of the player's.
 const OURS: &[&str] = &[
-    "art", "build", "cache", "disc", "game", "learn", "logs", "mods", "webview", "grants.json", "launcher.json",
-    "learn.json", "lock", "settings.json", "settings.json.bad", "setup.json",
+    "art", "build", "cache", "disc", "game", "learn", "mods", "webview", "grants.json", "learn.json",
+    "settings.json", "settings.json.bad",
 ];
+
+/// What our own locks lie in. Outside NTFS an open file keeps its folder on Windows: these go when the locks are free.
+/// Then the two files by which the folder is known as ours, so that a second try can finish a first that stopped.
+const LAST: &[&str] = &["logs", "lock", "launcher.json", "setup.json"];
 
 /// The folder of a memory stick that holds saves.
 const SAVES: &[&str] = &["PSP", "SAVEDATA"];
@@ -26,12 +30,19 @@ const SAVES: &[&str] = &["PSP", "SAVEDATA"];
 pub fn uninstall(data: &Path, pointer: Option<&Path>, web: &[PathBuf]) -> Result<()> {
     // A folder without the launcher's own files is not one of ours: nothing in it is touched.
     if data.join("setup.json").is_file() || data.join("launcher.json").is_file() {
+        let failed = |e: io::Error| CoreError::new(E_UNINSTALL_IO, format!("{}: {e}", data.display()));
         {
-            // The window holds the folder's lock, a running game the one of its logs.
+            // The window holds the folder's lock, a running game the one of its logs. Ours are held until the rest is
+            // gone, so that neither starts in a folder half removed.
             let _window = lock_data_dir(data)?;
             let _game = lock_game(&data.join("logs"))?;
+            remove_ours(data).map_err(failed)?;
         }
-        remove_ours(data).map_err(|e| CoreError::new(E_UNINSTALL_IO, format!("{}: {e}", data.display())))?;
+        for name in LAST {
+            remove(&data.join(name)).map_err(failed)?;
+        }
+        // Only when empty: what is left is the player's.
+        let _ = fs::remove_dir(data);
     }
     let failed = |path: &Path, e: io::Error| CoreError::new(E_UNINSTALL_IO, format!("{}: {e}", path.display()));
     if let Some(pointer) = pointer {
@@ -72,9 +83,8 @@ fn remove_ours(data: &Path) -> io::Result<()> {
             let _ = fs::remove_dir(&profile);
         }
     }
-    // Each only when empty: what is left is the player's.
+    // Only when empty: what is left is the player's.
     let _ = fs::remove_dir(profiles);
-    let _ = fs::remove_dir(data);
     Ok(())
 }
 

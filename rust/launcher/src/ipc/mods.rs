@@ -4,14 +4,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gtcore::launch::{BUILTIN_MODS, VANILLA_ID, select, valid_profile_id};
+use gtcore::launch::{BUILTIN_MODS, Library, ProfileConfig, VANILLA_ID, select, valid_profile_id};
 use gtcore::resolver::{ClashKind, Replaced, find_clashes, find_overlaps};
 use gtcore::saves::find_psp_saves;
 use gtcore::{CoreError, Manifest, Result};
 use launcher::setup::{SetupState, Stage};
-use launcher::share::{apply_share, encode_share, plan_share};
+use launcher::share::{Shared, encode_share, fetch_share, plan_share};
 use workshop_client::source::{HttpSource, ModSource, NoServer};
 use launcher::state::{LauncherState, PermissionPrompt};
+use launcher::update::UpdateCheck;
 use serde::Serialize;
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Wry};
@@ -253,14 +254,14 @@ pub struct SharedCard {
 }
 
 /// What a share code holds, before anything is installed.
-pub fn preview(state: &LauncherState, src: &dyn ModSource, code: &str) -> Result<Vec<SharedCard>> {
-    let plan = plan_share(code, src, &state.library)?;
+pub fn preview(library: &Library, src: &dyn ModSource, code: &str) -> Result<Vec<SharedCard>> {
+    let plan = plan_share(code, src, library)?;
     Ok(plan
         .mods
         .iter()
         .map(|m| {
             let coming = plan.install.iter().find(|v| v.id == m.id);
-            let here = state.library.get(&m.id, Some(&m.version));
+            let here = library.get(&m.id, Some(&m.version));
             let name = coming.map(|v| v.name.clone()).or_else(|| here.map(|m| m.name.clone()));
             SharedCard {
                 id: m.id.clone(),
@@ -286,22 +287,23 @@ pub struct Applied {
     pub unsigned: Vec<String>,
 }
 
-/// A new preset holding the mods of `code`. Nothing is left behind on failure.
-pub fn apply(
-    state: &mut LauncherState,
-    src: &dyn ModSource,
-    code: &str,
-    name: &str,
-    copy_from: Option<&str>,
-) -> Result<Applied> {
-    let plan = plan_share(code, src, &state.library)?;
-    if !plan.unavailable.is_empty() {
-        // The same refusal `apply_share` gives, before a preset is made.
-        apply_share(&plan, src, state)?;
-    }
+/// Downloads the mods of `code` for a new preset, unless none can be called `name`.
+pub fn fetch(check: UpdateCheck, src: &dyn ModSource, code: &str, name: &str) -> Result<Shared> {
+    ProfileConfig::new("new", name.trim()).validate()?;
+    fetch_share(&plan_share(code, src, &check.library)?, src, check)
+}
+
+/// A new preset holding the mods of a code. Nothing is left behind on failure.
+pub fn apply(state: &mut LauncherState, shared: Shared, name: &str, copy_from: Option<&str>) -> Result<Applied> {
     let before = state.active_profile.clone();
-    let id = new_preset(state, name, copy_from)?;
-    match apply_share(&plan, src, state) {
+    let id = match new_preset(state, name, copy_from) {
+        Ok(id) => id,
+        Err(e) => {
+            shared.keep();
+            return Err(e);
+        }
+    };
+    match shared.install(state) {
         Ok(unsigned) => Ok(Applied { id, unsigned }),
         Err(e) => {
             state.select_profile(&before)?;
@@ -382,21 +384,20 @@ pub(super) async fn on_state<T: Send + 'static>(
         .map_err(|e| CoreError::new(E_JOB, e.to_string()))?
 }
 
-/// Like `on_state`, with the mod server of the settings. Cancelled by `cancel_job`.
+/// Asks the mod server of the settings, off the UI thread, with what a download has to know of the launcher: other
+/// commands still answer while this waits. Cancelled by `cancel_job`.
 pub(super) async fn with_server<T: Send + 'static>(
     app: AppHandle,
-    work: impl FnOnce(&mut LauncherState, &dyn ModSource) -> Result<T> + Send + 'static,
+    work: impl FnOnce(UpdateCheck, &dyn ModSource) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let job = job(app.clone(), app.state::<Jobs>().start());
-    on_state(app, move |state| {
-        if state.server.is_empty() {
-            work(state, &NoServer)
-        } else {
-            let server = HttpSource::new(&state.server, job)?;
-            work(state, &server)
-        }
+    let (url, check) =
+        on_state(app, |state| Ok((state.server.clone(), UpdateCheck::new(state, &state.active_profile)?))).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if url.is_empty() { work(check, &NoServer) } else { work(check, &HttpSource::new(&url, job)?) }
     })
     .await
+    .map_err(|e| CoreError::new(E_JOB, e.to_string()))?
 }
 
 #[tauri::command]
@@ -450,12 +451,14 @@ pub async fn share_code(app: AppHandle, preset: String) -> Result<String> {
 
 #[tauri::command]
 pub async fn preview_code(app: AppHandle, code: String) -> Result<Vec<SharedCard>> {
-    with_server(app, move |state, server| preview(state, server, &code)).await
+    with_server(app, move |check, server| preview(&check.library, server, &code)).await
 }
 
 #[tauri::command]
 pub async fn apply_code(app: AppHandle, code: String, name: String, copy_from: Option<String>) -> Result<Applied> {
-    with_server(app, move |state, server| apply(state, server, &code, &name, copy_from.as_deref())).await
+    let new = name.clone();
+    let shared = with_server(app.clone(), move |check, server| fetch(check, server, &code, &new)).await?;
+    on_state(app, move |state| apply(state, shared, &name, copy_from.as_deref())).await
 }
 
 #[tauri::command]
@@ -508,9 +511,12 @@ pub fn serve_icon(context: UriSchemeContext<'_, Wry>, request: Request<Vec<u8>>,
 #[cfg(test)]
 mod tests {
     use launcher::setup::SETUP_SCHEMA;
+    use std::cell::Cell;
+
     use launcher::share::{E_SHARE_CODE, encode_share};
     use workshop_client::source::RemoteVersion;
     use launcher::state::LauncherPaths;
+    use launcher::update::E_CHANGED;
 
     use super::*;
 
@@ -543,7 +549,24 @@ mod tests {
     }
 
     /// One mod, as the server tells of it.
-    struct One(RemoteVersion, PathBuf);
+    struct One(RemoteVersion, PathBuf, Cell<usize>);
+
+    /// The server that has the mod in `dir`, and counts its downloads.
+    fn server_of(dir: &Path, id: &str) -> One {
+        fs::create_dir_all(dir.join("build/adc")).unwrap();
+        let package = dir.with_extension("gtmod");
+        gtcore::package::pack_dir(dir, &package).unwrap();
+        let version = RemoteVersion {
+            id: id.into(),
+            version: "1.0.0".into(),
+            sha256: gtcore::sha256_file(&package).unwrap(),
+            size: fs::metadata(&package).unwrap().len(),
+            name: "The racer".into(),
+            areas: vec!["physics".into()],
+            signature: None,
+        };
+        One(version, package, Cell::new(0))
+    }
 
     impl ModSource for One {
         fn latest(&self, id: &str) -> Result<Option<RemoteVersion>> {
@@ -553,6 +576,7 @@ mod tests {
             self.latest(id)
         }
         fn fetch(&self, _: &RemoteVersion, to: &Path) -> Result<()> {
+            self.2.set(self.2.get() + 1);
             fs::copy(&self.1, to).map(drop).map_err(|e| CoreError::new("E_TEST", e.to_string()))
         }
     }
@@ -565,33 +589,49 @@ mod tests {
         let call = "gtts:physics::setPhysics";
         fs::create_dir_all(dir.join("build/adc")).unwrap();
         fs::write(dir.join("build/adc/x.adc"), format!("ADCH012\0\x01{}{call}", call.len() as u8 as char)).unwrap();
-        let package = root.join("racer.gtmod");
-        gtcore::package::pack_dir(&dir, &package).unwrap();
-        let server = One(
-            RemoteVersion {
-                id: "racer".into(),
-                version: "1.0.0".into(),
-                sha256: gtcore::sha256_file(&package).unwrap(),
-                size: fs::metadata(&package).unwrap().len(),
-                name: "The racer".into(),
-                areas: vec!["physics".into()],
-                signature: None,
-            },
-            package,
-        );
+        let server = server_of(&dir, "racer");
         let mut state = open(&root);
         new_preset(&mut state, "p", None).unwrap();
         launcher::update::add_with_dependencies(&server, &mut state, "racer").unwrap();
         let code = encode_share(&state.active_profile_config().unwrap(), &state.library).unwrap();
 
         let told = |state: &LauncherState| {
-            let card = preview(state, &server, &code).unwrap().remove(0);
+            let card = preview(&state.library, &server, &code).unwrap().remove(0);
             (card.name, card.areas, card.download)
         };
         let expected = |download| ("The racer".to_string(), vec!["physics".to_string()], download);
         assert_eq!(told(&state), expected(false));
         let other = temp_root("code-names-other");
         assert_eq!(told(&open(&other)), expected(true));
+        for root in [root, other] {
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_code_whose_preset_cannot_be_made_is_not_downloaded_twice() {
+        let (root, other) = (temp_root("code-again"), temp_root("code-again-other"));
+        let server = server_of(&write_mod(&root, "racer", ""), "racer");
+        let mut sharer = open(&other);
+        new_preset(&mut sharer, "p", None).unwrap();
+        launcher::update::add_with_dependencies(&server, &mut sharer, "racer").unwrap();
+        let code = encode_share(&sharer.active_profile_config().unwrap(), &sharer.library).unwrap();
+        server.2.set(0);
+
+        let mut state = open(&root);
+        let get = |state: &LauncherState, name: &str| fetch(UpdateCheck::new(state, "vanilla").unwrap(), &server, &code, name);
+        // The page allows 64 letters; these are 129 bytes.
+        assert_eq!(get(&state, &"赛".repeat(43)).map(drop).unwrap_err().code, "E_PROFILE_FIELD");
+        assert_eq!(server.2.get(), 0, "downloaded for a name that cannot be");
+        // The save to begin with is gone, then another mod comes in between.
+        let shared = get(&state, "Shared").unwrap();
+        assert!(apply(&mut state, shared, "Shared", Some("gone")).is_err());
+        let shared = get(&state, "Shared").unwrap();
+        state.install_from_dir(&write_mod(&root, "other", "")).unwrap();
+        assert_eq!(apply(&mut state, shared, "Shared", None).unwrap_err().code, E_CHANGED);
+        let shared = get(&state, "Shared").unwrap();
+        apply(&mut state, shared, "Shared", None).unwrap();
+        assert_eq!(server.2.get(), 1);
         for root in [root, other] {
             fs::remove_dir_all(root).unwrap();
         }
@@ -695,10 +735,15 @@ mod tests {
             }
         }
         code.push(b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(held << (5 - bits)) as usize & 31] as char);
-        let error = apply(&mut state, &NoServer, &code, "Shared", None).unwrap_err();
+        let check = || UpdateCheck::new(&state, "vanilla").unwrap();
+        let error = fetch(check(), &NoServer, &code, "Shared").map(drop).unwrap_err();
         assert_eq!(error.code, workshop_client::source::E_NO_SERVER, "{error}");
+        // The code of a preset without mods. Another mod was installed while its mods were fetched.
+        let empty = fetch(check(), &NoServer, &encode_share(&state.active_profile_config().unwrap(), &state.library).unwrap(), "Shared").unwrap();
+        state.install_from_dir(&write_mod(&root, "other", "")).unwrap();
+        assert_eq!(apply(&mut state, empty, "Shared", None).unwrap_err().code, E_CHANGED);
         assert_eq!(presets(&state).presets.len(), 1);
-        assert_eq!(preview(&state, &NoServer, "junk").unwrap_err().code, E_SHARE_CODE);
+        assert_eq!(preview(&state.library, &NoServer, "junk").unwrap_err().code, E_SHARE_CODE);
         let _ = fs::remove_dir_all(root);
     }
 

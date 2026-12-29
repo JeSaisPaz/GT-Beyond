@@ -21,7 +21,7 @@ use workshop_client::source::{
     E_SOURCE_BUSY, E_SOURCE_TIMEOUT, MAX_PACKAGE_BYTES, ModSource, PLAY_UPDATE_DEADLINE, RemoteVersion,
 };
 use launcher::state::{LauncherPaths, LauncherState};
-use launcher::update::{UpdateCheck, add_with_dependencies, plan_add, update_preset, update_preset_accepting};
+use launcher::update::{E_CHANGED, UpdateCheck, add_with_dependencies, update_preset, update_preset_accepting};
 
 fn temp_root(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("gtlauncher-update-{}-{name}", std::process::id()));
@@ -205,7 +205,7 @@ fn a_version_the_owner_has_not_signed_is_named() {
     server.signatures.insert(("m".into(), "1.0.0".into()), owner.sign(&text));
     server.known = vec![Known { signature: owner.sign(&known_text("m", &files)), files }];
     let mut state = launcher(&root);
-    assert!(!plan_add(&server, &mut state, "m").unwrap()[0].unsigned);
+    assert!(!UpdateCheck::new(&state, "p").unwrap().plan_add(&server, "m").unwrap()[0].unsigned);
     add_with_dependencies(&server, &mut state, "m").unwrap();
 
     // Only plain text changed: the server approves it alone, and the signed list covers it.
@@ -945,9 +945,14 @@ fn play_checks_the_files_against_the_pinned_package() {
     edit(9, 1000);
     let error = state.launch_plan().unwrap_err();
     assert_eq!(error.code, E_CHECKSUM, "{error}");
-    // Touched but unchanged is fine.
+    // Touched but unchanged is fine. The checksum file is replaced, not written over: half of one stops the preset.
+    let (noted, reader) = (state.paths.mods_dir.join("a/1.0.0.sha256"), root.join("reader"));
+    let old = fs::read(&noted).unwrap();
+    fs::hard_link(&noted, &reader).unwrap();
     edit(1, 2000);
     assert!(state.launch_plan().is_ok());
+    assert_ne!(fs::read(&noted).unwrap(), old);
+    assert_eq!(fs::read(&reader).unwrap(), old);
     fs::write(state.paths.mods_dir.join("a/1.0.0/added.bin"), "x").unwrap();
     assert_eq!(state.launch_plan().unwrap_err().code, E_CHECKSUM);
     fs::remove_file(state.paths.mods_dir.join("a/1.0.0/added.bin")).unwrap();
@@ -1142,6 +1147,31 @@ fn nothing_is_updated_when_the_preset_changed_during_the_download() {
     // The next start has the download already.
     assert_eq!(update_preset(Some(&server), &mut state, "p").unwrap().updated, ["a"]);
     assert_eq!(server.fake.fetched.borrow().iter().filter(|f| *f == "a 1.1.0").count(), 2);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The launcher is free while the server is asked, so the player may have changed something when the answer comes.
+#[test]
+fn a_mod_is_not_added_to_a_preset_that_changed_during_the_download() {
+    let root = temp_root("add-changed");
+    let mut server = Fake::default();
+    server.publish(&root, "a", "1.0.0", "", &[]);
+    let mut state = launcher(&root);
+    let found = || UpdateCheck::new(&state, "p").unwrap().add(&server, "a").unwrap().unwrap();
+    let (late, library) = (found(), found());
+    another(&mut state, "q");
+    state.select_profile("q").unwrap();
+    assert_eq!(late.install(&mut state).unwrap_err().code, E_CHANGED);
+    state.select_profile("p").unwrap();
+    let dir = root.join("local");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("mod.toml"), mod_toml("local", "1.0.0", "")).unwrap();
+    state.install_from_dir(&dir).unwrap();
+    assert_eq!(library.install(&mut state).unwrap_err().code, E_CHANGED);
+    assert!(state.library.get("a", None).is_none() && preset(&state).enabled.is_empty());
+    // Both had it downloaded; the last one is kept.
+    assert_eq!(ids(&add_with_dependencies(&server, &mut state, "a").unwrap()), ["a"]);
+    assert_eq!(server.fetched.borrow().len(), 2);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -1372,7 +1402,7 @@ fn what_a_mod_changes_is_known_before_it_is_installed_and_an_update_that_does_mo
     server.publish(&root, "b", "1.0.0", "", &[(adc, &calls(&["gtts:physics::setPhysics"]))]);
     let mut state = launcher(&root);
 
-    let coming = plan_add(&server, &mut state, "a").unwrap();
+    let coming = UpdateCheck::new(&state, "p").unwrap().plan_add(&server, "a").unwrap();
     let told: Vec<(&str, &[String])> = coming.iter().map(|c| (c.id.as_str(), &c.areas[..])).collect();
     assert_eq!(told, [("b", &["physics".to_string()][..]), ("a", &[][..])]);
     assert!(preset(&state).enabled.is_empty() && state.library.mods.is_empty(), "nothing is installed by asking");

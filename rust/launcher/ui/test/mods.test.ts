@@ -766,6 +766,18 @@ test("a lesson left while it compiles does not start the game, and its result is
   document.head.append = append;
 });
 
+test("a compiler that did not load is loaded again at the next check", async () => {
+  const append = document.head.append;
+  const events = ["error", "load"];
+  document.head.append = (node: Node) =>
+    void queueMicrotask(() => node.dispatchEvent(new window.Event(events.shift()!) as unknown as Event));
+  const { compile } = (await import(`../src/learn/compile.js${"?fails"}`)) as typeof import("../src/learn/compile.js");
+  await assert.rejects(compile("x"));
+  assert.ok((await compile("x")).bytes);
+  assert.deepEqual(events, []);
+  document.head.append = append;
+});
+
 test("while Play prepares the home screen stays", async () => {
   const game = Promise.withResolvers<unknown>();
   answers = { home_car: () => null, play: () => game.promise };
@@ -833,7 +845,7 @@ test("a refused upload says why, and a mod file says what it changes before it i
     set_enabled: () => ({ also: [], prompt: null }),
   };
   await open("workshop", "?why");
-  assert.ok(text("[data-mods] .card").includes("by <b>kaz</b> (GitHub: kaz-gh)"), text("[data-mods] .card"));
+  assert.ok(text("[data-mods] .card").includes("by <b>kaz</b> (kaz-gh)"), text("[data-mods] .card"));
 
   await tap("[data-publish]");
   await tap("[data-folder]");
@@ -846,6 +858,15 @@ test("a refused upload says why, and a mod file says what it changes before it i
   assert.ok(described.textContent!.includes(why));
   assert.equal(refusal.getAttribute("aria-label"), "The mod could not be sent.");
   await tap('dialog [data-key="close"]');
+
+  // An account without GitHub is told where to link one.
+  const page = "https://gtbeyond.android-dev-network.win/account";
+  answers.workshop_publish = () => Promise.reject({ code: "E_GITHUB_NEEDED", message: page });
+  await tap("[data-folder]");
+  await tap('[data-kind="here"]');
+  await tap('[data-key="workshop.send"]');
+  assert.ok(text("[data-status]").includes(`GitHub account linked to your Workshop account. Link it at ${page}`), text("[data-status]"));
+  assert.equal(dialogs().length, 0);
 
   // The same question as for a mod of the server; "Cancel" installs nothing.
   await tap("[data-browse]");
@@ -1094,4 +1115,21 @@ test("an update that failed says why, that the old version stays, and where the 
     assert.equal(called("update_page").length, 1);
     assert.equal(document.querySelector("dialog"), null);
   }
+});
+
+test("an error names what it is about, and one in other words still says something", async () => {
+  const { problem, reason } = await import("../src/components/ask.js");
+  const say = (code: string, message?: string) => problem("en", { code, message });
+  assert.equal(say("E_MOD_UNAVAILABLE", "not available: gone 2.0.0, old 1.0.0"), t("en", "error.unavailable", { message: "gone 2.0.0, old 1.0.0" }));
+  assert.equal(say("E_MOD_UNAVAILABLE", "the mod server has no mod 'x'"), t("en", "error.unavailable", { message: "x" }));
+  assert.equal(say("E_MOD_UNAVAILABLE"), t("en", "error.unavailable", { message: "?" }));
+  assert.equal(
+    say("E_CAR_ID", "mods 'It's A' and 'B' both add the car 'x_1'; only one of the two can be on"),
+    t("en", "error.carId", { first: "It's A", second: "B", car: "x_1" }),
+  );
+  assert.equal(say("E_CAR_ID", "other words"), t("en", "error.carId", { first: "?", second: "?", car: "?" }));
+  assert.equal(say("E_API_INCOMPATIBLE", "other words"), t("en", "error.api", { needs: "?", has: "?" }));
+  assert.equal(say("E_NEVER_HEARD_OF", "raw"), t("en", "error.other"));
+  assert.equal(reason({ code: "E_NEVER_HEARD_OF", message: "raw" }), "raw");
+  assert.equal(reason({ code: "E_CAR_ID", message: "raw" }), null);
 });

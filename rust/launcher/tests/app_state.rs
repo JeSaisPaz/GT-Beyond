@@ -327,6 +327,51 @@ fn after_a_crash_the_preset_plays_without_its_mods_and_with_its_save() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// A file of the mod that is open somewhere, or a full disk, must not cost the version that is installed.
+#[cfg(unix)] // where a folder can refuse a new name
+#[test]
+fn a_replacement_that_fails_keeps_the_mod_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_root("replace");
+    let mut state = LauncherState::open(test_paths(&root), None).unwrap();
+    let folder = state.paths.mods_dir.join("m");
+    let script = folder.join("0.1.0/scripts/main.ts");
+    let first = write_mod(&root, "m", "", "export function main(): void {}\n");
+    state.install_from_dir(&first).unwrap();
+    let second = write_mod(&root, "m", "", "export function main(): void { /* new */ }\n");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = state.install_from_dir(&second);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(refused.is_err());
+    assert_eq!(fs::read_to_string(&script).unwrap(), "export function main(): void {}\n");
+    state.install_from_dir(&second).unwrap();
+    assert!(fs::read_to_string(&script).unwrap().contains("new"));
+    assert_eq!(fs::read_dir(&state.paths.mods_dir).unwrap().count(), 1, "leftovers");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The checksum of a package's 1.0.0+x lies in `1.0.0+x.sha256` beside its folder.
+#[test]
+fn a_mod_folder_may_not_be_named_like_a_checksum_file() {
+    let root = temp_root("checksum-name");
+    let mut state = LauncherState::open(test_paths(&root), None).unwrap();
+    // Windows takes both for one name.
+    for version in ["1.0.0+x.sha256", "1.0.0+x.SHA256"] {
+        assert!(state.install_from_dir(&write_versioned(&root, version, "")).is_err(), "{version}");
+    }
+    state.install_from_dir(&write_versioned(&root, "1.0.0+x", "")).unwrap();
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_recipe_command_in_another_order_is_refused_not_misread() {
+    let root = temp_root("recipe-order");
+    let output = gtlauncher(&root, &["--install-recipe", "r.json", "--mod-id", "m", "--source", "s"]);
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!output.status.success() && error.contains("--source"), "{error}");
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn print_launch_plan_cli_matches_golden() {
     let repo = repo_root();

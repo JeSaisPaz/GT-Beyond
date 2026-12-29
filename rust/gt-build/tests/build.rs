@@ -1,44 +1,25 @@
 //! `gt-build build` against a small made-up source and a fake Zig: what is compiled again, what a
 //! killed or failed compiler leaves behind, and that nothing outlives the launcher.
-#![cfg(target_os = "linux")]
 
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-/// Logs the source of every unit it is asked to compile (a group as its files joined by `+`);
-/// `mode` beside it makes units named `bad` fail, or two files refuse to share a unit.
-const FAKE_ZIG: &str = r#"#!/bin/sh
-here=$(dirname "$0")
-tool=$1
-[ "$tool" = version ] && { echo 0.0.0-fake; exit 0; }
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -c) src=$2; shift ;;
-    -o) out=$2; shift ;;
-    @*) rsp=${1#@} ;;
-  esac
-  shift
-done
-if [ "$tool" = ld.lld ]; then cp "$rsp" "$here/linked.rsp"; cp "$here/object" "$out"; exit 0; fi
-names=$src
-if grep -q '^#include "/' "$src"; then names=$(sed 's|.*/source/||; s|"$||' "$src" | tr '\n' '+'); names=${names%+}; fi
-echo "$names" >> "$here/compiled.log"
-mode=$(cat "$here/mode" 2>/dev/null)
-case "$mode:$names" in
-  fail:*bad*) echo "$src:3:5: error: expected ';' after expression" >&2; echo "1 error generated." >&2; exit 1 ;;
-  kill:*bad*) head -c 30 "$here/object" > "$out"; kill -9 $$ ;;
-  full:*bad*) echo "fatal error: error writing to -: No space left on device" >&2; exit 1 ;;
-  hang:*) echo $$ >> "$here/pids"; exec sleep 60 ;;
-  clash:*) case "$names" in *x1.c*x2.c*) echo "g/x2.c:1:5: error: conflicting types for 'f'" >&2; exit 1 ;; esac ;;
-esac
-cp "$here/object" "$out"
-"#;
+#[path = "../../gtcore/tests/common/vol.rs"]
+mod vol;
+
+const EXE: &str = std::env::consts::EXE_SUFFIX;
+const SYSTEM: &str = std::env::consts::OS;
+
+/// `examples/fake_zig.rs`, which `cargo test -p gt-build` builds (`--test build` alone does not).
+fn fake_zig() -> PathBuf {
+    Path::new(env!("CARGO_BIN_EXE_gt-build")).with_file_name("examples").join(format!("fake_zig{EXE}"))
+}
 
 /// The smallest thing that passes for a whole 64-bit ELF object: a header and one section entry.
 fn object() -> Vec<u8> {
@@ -57,20 +38,21 @@ impl Temp {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gt-build").join(format!("{name} é 中"));
         let _ = fs::remove_dir_all(&dir);
         let temp = Self(dir);
-        temp.write("zig/zig", FAKE_ZIG);
-        fs::set_permissions(temp.path("zig/zig"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(temp.path("zig")).unwrap();
+        // Not a copy: a program still open for writing in another test's child cannot be started.
+        fs::hard_link(fake_zig(), temp.path("zig/zig")).unwrap();
         fs::write(temp.path("zig/object"), object()).unwrap();
         temp.write("source/a.c", "int a;\n");
         temp.write("source/sub/bad.c", "#include \"x.h\"\n");
         temp.write("source/sub/x.h", "int x;\n");
-        temp.write("source/host/linux/gt_native", "the host");
-        temp.write("source/host/linux/libav.so", "a library");
+        temp.write("source/host/gt_native", "the host");
+        temp.write("source/host/libav.so", "a library");
         let source = json!({
             "version": "0123456789abcdef",
             "units": [[["a.c"], "plain"], [["sub/bad.c"], "plain"]],
             "flags": { "plain": ["-isystem", "{zig_lib}/include"] },
             "link": ["@{rsp}", "-o", "{out}"],
-            "host": { "linux": ["host/linux/gt_native", "host/linux/libav.so"] },
+            "host": { SYSTEM: ["host/gt_native", "host/libav.so"] },
         });
         temp.write("source/source.json", &source.to_string());
         temp.write("EBOOT.dec.BIN", "a decrypted executable");
@@ -235,6 +217,39 @@ fn the_manifest_lists_the_files_of_the_game_and_no_leftovers_stay() {
     );
 }
 
+/// The PC settings in the game's menus: our differences to files of the player's own GT.VOL.
+#[test]
+fn a_difference_to_a_file_of_the_disc_is_applied() {
+    const FROM: &[u8] = b"The quick brown fox jumps over the lazy dog.";
+    const TO: &[u8] = b"The quick brown fox jumps over the lazy dog. Twice!";
+    let temp = Temp::new("builtin");
+    fs::create_dir_all(temp.path("disc/PSP_GAME/USRDIR")).unwrap();
+    let volume = vol::volume(&[("menu/option.adc", FROM, true), ("other.bin", b"not asked for", false)]);
+    fs::write(temp.path("disc/PSP_GAME/USRDIR/GT.VOL"), volume).unwrap();
+    // As tools/pcoptions/delta.mjs writes it: copy all 44 bytes, then add 7 (gtcore/tests/delta.rs).
+    let digest = |bytes: &[u8]| -> Vec<u8> {
+        let hex = gtcore::sha256_hex(bytes);
+        (0..32).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect()
+    };
+    let tail = b"\x33\0\0\0\0\0\0\0\0\x2c\0\0\0\x01\x07\0\0\0 Twice!";
+    let delta = [b"GTPD\x0a\x01", &digest(FROM)[..], &digest(TO), tail].concat();
+    fs::create_dir_all(temp.path("source/builtin/menu")).unwrap();
+    fs::write(temp.path("source/builtin/menu/option.adc.gtpd"), &delta).unwrap();
+
+    let (messages, ok) = temp.build();
+    assert!(ok, "{messages:?}");
+    assert_eq!(fs::read(temp.path("out/builtin/GT.VOL/menu/option.adc")).unwrap(), TO);
+    assert!(!temp.path("out/builtin.disc").exists(), "the disc's own files do not stay");
+    let manifest: Value = serde_json::from_slice(&fs::read(temp.path("out/build.json")).unwrap()).unwrap();
+    assert_eq!(manifest["files"]["builtin/GT.VOL/menu/option.adc"], TO.len());
+
+    // A volume of another release: nothing half made counts as a build.
+    let other = vol::volume(&[("menu/option.adc", b"another text", false)]);
+    fs::write(temp.path("disc/PSP_GAME/USRDIR/GT.VOL"), other).unwrap();
+    assert!(!temp.build().1);
+    assert!(!temp.path("out/build.json").exists());
+}
+
 #[test]
 fn a_truncated_object_is_compiled_again() {
     let temp = Temp::new("cut");
@@ -245,6 +260,7 @@ fn a_truncated_object_is_compiled_again() {
     assert_eq!(temp.compiled().len(), 1);
 }
 
+#[cfg(target_os = "linux")] // which says that a compiler was killed
 #[test]
 fn a_killed_compiler_leaves_nothing_to_reuse() {
     let temp = Temp::new("killed");
@@ -298,6 +314,7 @@ fn a_group_that_does_not_compile_is_halved_once() {
     assert_eq!(temp.compiled(), [""; 0]);
 }
 
+#[cfg(target_os = "linux")] // looks at /proc
 #[test]
 fn closing_stdin_ends_the_compilers() {
     let temp = Temp::new("eof");

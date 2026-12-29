@@ -6,13 +6,13 @@ use std::io::{Read, Write};
 
 use gtcore::launch::{BUILTIN_MODS, E_PROFILE_MOD_MISSING, Library, ModPin, ProfileConfig};
 use gtcore::manifest::is_release_version;
-use gtcore::{CoreError, Result, resolve};
+use gtcore::{CoreError, Manifest, Result, resolve};
 
 use crate::integrity::installed_sha;
 use workshop_client::source::{E_MOD_UNAVAILABLE, ModSource, RemoteVersion};
 use crate::state::LauncherState;
 use crate::update::{
-    MAX_MODS, Staging, backup, changeable, check_id, check_remote, freeze_pins, is_sha256,
+    MAX_MODS, Staging, UpdateCheck, backup, changeable, check_id, check_remote, freeze_pins, is_sha256,
 };
 
 pub const E_SHARE_CODE: &str = "E_SHARE_CODE";
@@ -172,17 +172,21 @@ pub fn plan_share(code: &str, src: &dyn ModSource, library: &Library) -> Result<
     Ok(SharePlan { mods, install, unavailable })
 }
 
-/// Make the active preset hold exactly the mods of `plan`, downloading what is
-/// missing. Its save is backed up first. Returns the names of the downloaded mods
-/// that the Workshop's owner has not signed.
-pub fn apply_share(plan: &SharePlan, src: &dyn ModSource, state: &mut LauncherState) -> Result<Vec<String>> {
+/// The mods of a share code, those that were missing checked and waiting beside the library.
+pub struct Shared {
+    check: UpdateCheck,
+    mods: Vec<SharedMod>,
+    staging: Staging,
+    manifests: Vec<Manifest>,
+}
+
+/// Downloads what `plan` lacks.
+pub fn fetch_share(plan: &SharePlan, src: &dyn ModSource, check: UpdateCheck) -> Result<Shared> {
     if !plan.unavailable.is_empty() {
         let list: Vec<String> = plan.unavailable.iter().map(|m| format!("{} {}", m.id, m.version)).collect();
         return Err(CoreError::new(E_MOD_UNAVAILABLE, format!("not available: {}", list.join(", "))));
     }
-    let preset = state.active_profile_config()?;
-    changeable(&preset)?;
-    let mut staging = Staging::new(&state.paths.mods_dir)?;
+    let mut staging = Staging::new(&check.mods_dir)?;
     let mut manifests = Vec::new();
     for m in &plan.mods {
         let manifest = match plan.install.iter().find(|v| v.id == m.id && v.version == m.version) {
@@ -190,7 +194,7 @@ pub fn apply_share(plan: &SharePlan, src: &dyn ModSource, state: &mut LauncherSt
                 let fetched = staging.fetch(src, &m.id, v);
                 staging.or_keep(fetched)?
             }
-            _ => state
+            _ => check
                 .library
                 .get(&m.id, Some(&m.version))
                 .filter(|installed| installed_sha(installed).as_ref() == Some(&m.sha256))
@@ -204,25 +208,43 @@ pub fn apply_share(plan: &SharePlan, src: &dyn ModSource, state: &mut LauncherSt
     // Missing dependencies, cycles and clashes: nothing is installed or saved
     // unless the preset can then be started.
     resolve(&manifests, &[], "")?;
-    freeze_pins(state)?;
-    let unsigned = manifests.iter().filter(|m| staging.unsigned(m)).map(|m| m.name.clone()).collect();
-    staging.commit(state, &manifests)?;
-    backup(state, &preset.id)?;
-    let mut preset = state.active_profile_config()?;
-    preset.enabled = plan.mods.iter().map(|m| m.id.clone()).collect();
-    preset.order = preset.enabled.clone();
-    preset.pins = plan
-        .mods
-        .iter()
-        .map(|m| (m.id.clone(), ModPin { version: m.version.clone(), sha256: Some(m.sha256.clone()) }))
-        .collect();
-    state.store.save(&preset)?;
-    let added: Vec<_> = plan
-        .mods
-        .iter()
-        .filter_map(|m| state.library.get(&m.id, Some(&m.version)).cloned())
-        .collect();
-    // Stops at the first mod the player has to be asked about.
-    let _ = added.iter().all(|m| state.require_permission(m));
-    Ok(unsigned)
+    Ok(Shared { check, mods: plan.mods.clone(), staging, manifests })
+}
+
+impl Shared {
+    /// Nothing is installed; the server need not send the downloads again.
+    pub fn keep(&self) {
+        self.staging.keep_all();
+    }
+
+    /// Makes the active preset hold exactly these mods. Its save is backed up first. Returns the names of the
+    /// downloaded mods that the Workshop's owner has not signed.
+    pub fn install(self, state: &mut LauncherState) -> Result<Vec<String>> {
+        let Self { check, mods, staging, manifests } = self;
+        check.same_library(state).inspect_err(|_| staging.keep_all())?;
+        let mut preset = state.active_profile_config()?;
+        changeable(&preset)?;
+        freeze_pins(state)?;
+        let unsigned = manifests.iter().filter(|m| staging.unsigned(m)).map(|m| m.name.clone()).collect();
+        staging.commit(state, &manifests)?;
+        backup(state, &preset.id)?;
+        preset.enabled = mods.iter().map(|m| m.id.clone()).collect();
+        preset.order = preset.enabled.clone();
+        preset.pins = mods
+            .iter()
+            .map(|m| (m.id.clone(), ModPin { version: m.version.clone(), sha256: Some(m.sha256.clone()) }))
+            .collect();
+        state.store.save(&preset)?;
+        let added: Vec<_> =
+            mods.iter().filter_map(|m| state.library.get(&m.id, Some(&m.version)).cloned()).collect();
+        // Stops at the first mod the player has to be asked about.
+        let _ = added.iter().all(|m| state.require_permission(m));
+        Ok(unsigned)
+    }
+}
+
+/// [`fetch_share`] and [`Shared::install`] into the active preset.
+pub fn apply_share(plan: &SharePlan, src: &dyn ModSource, state: &mut LauncherState) -> Result<Vec<String>> {
+    changeable(&state.active_profile_config()?)?;
+    fetch_share(plan, src, UpdateCheck::new(state, &state.active_profile)?)?.install(state)
 }

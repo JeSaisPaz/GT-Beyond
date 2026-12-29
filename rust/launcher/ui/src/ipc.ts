@@ -460,7 +460,7 @@ export interface RemoteCard {
   permissions: string[];
   /** From the server's scan; missing from a server older than the list. */
   areas?: string[] | null;
-  /** Who sent it, by GitHub name; missing from an older server. */
+  /** The account that sent it; missing from an older server. */
   publisher?: string | null;
   /** Where the mod says its models and pictures come from. */
   source?: string | null;

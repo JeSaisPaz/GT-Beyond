@@ -138,6 +138,10 @@ SECRETS = {
     "password in the source": re.compile(
         rb"(?i)\b(?:password|passwd|api_?key|secret|token)[\"']?\s*[:=]\s*[\"'][^\"'\s$<>{}()]{12,}[\"']"
     ),
+    # A line of an .env file: no space, no quotes, no code behind it, and a digit in it.
+    "password in a settings file": re.compile(
+        rb"(?im)^\s*(?:export\s+)?\w*(?:password|passwd|api_?key|secret|token)=(?=\S*\d)[^\s\"'$<>{}(),;]{12,}\s*$"
+    ),
 }
 IPV4 = re.compile(rb"(?<![\w.-])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.-]*\d)(?!\w)")
 IPV6 = re.compile(rb"(?<![\w:.])[23][0-9a-fA-F]{3}:(?:[0-9a-fA-F]{0,4}:){1,6}[0-9a-fA-F]{0,4}(?![\w:])")
@@ -188,7 +192,7 @@ def psp_screen(size):
 def content_findings(data, known):
     """(rule, message) for what the bytes alone say."""
     found = []
-    if len(data) >= 16 and hashlib.sha256(data).hexdigest() in known:
+    if hashlib.sha256(data).hexdigest() in known:
         found.append(("disc-file", "a file of the game disc"))
     kind = GAME_MAGIC.get(data[:4])
     if kind:
@@ -323,6 +327,9 @@ def check_download(folder, known_hashes=KNOWN_HASHES):
     known = known_disc_hashes(known_hashes)
     findings = []
     for file in sorted(Path(folder).rglob("*")):
+        # What a link inside leads to is looked at in its own place.
+        if file.is_symlink() and not file.resolve().is_relative_to(Path(folder).resolve()):
+            findings.append((file.relative_to(folder).as_posix(), "link", f"a link out of the download: {file.readlink()}"))
         if file.is_file() and not file.is_symlink():
             data = file.read_bytes()
             path = file.relative_to(folder).as_posix()

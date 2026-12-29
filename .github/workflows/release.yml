@@ -66,8 +66,11 @@ jobs:
           pacman -S --noconfirm --needed mingw-w64-x86_64-gcc make diffutils tar xz curl
           bash third_party/build_ffmpeg.sh
           # Only FFmpeg's own DLLs travel with the installer: a MinGW runtime DLL would be missing on the player's PC.
-          for f in work/ffmpeg-lgpl/install/bin/*.{dll,exe}; do
-            if objdump -p "$f" | grep -iE 'DLL Name: (lib|msys-)'; then echo "::error::$f needs a MinGW DLL"; exit 1; fi
+          cd work/ffmpeg-lgpl/install/bin
+          for f in gt-at3wav.exe avformat-*.dll avcodec-*.dll avutil-*.dll swscale-*.dll; do
+            # On its own line: what fails here, or a file that is not there, ends the step.
+            needs=$(objdump -p "$f")
+            if grep -iE 'DLL Name: (lib|msys-)' <<<"$needs"; then echo "::error::$f needs a MinGW DLL"; exit 1; fi
           done
       - name: Fetch the pinned Zig and game source
         run: |

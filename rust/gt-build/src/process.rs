@@ -40,7 +40,8 @@ pub fn abort() -> ! {
     let mut running = running();
     // As the leader of its own group (the launcher starts it so), everything started is in it.
     #[cfg(unix)]
-    // SAFETY: plain system calls; 0 is this process's own group, checked to be ours alone.
+    // SAFETY: plain system calls. 0 is this process's own group, ended only when we lead it. That says who made the
+    // group, not who is in it: a shell's pipeline that begins with us ends with us.
     unsafe {
         if libc::getpgrp() == libc::getpid() {
             libc::kill(0, libc::SIGKILL);

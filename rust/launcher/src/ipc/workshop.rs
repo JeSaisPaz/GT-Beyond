@@ -1,6 +1,6 @@
 //! The Workshop: the mod server's list and pages, installing and updating from it, installing a
 //! package file, and sending a mod. What the server says is shown as plain text only; reading it
-//! never holds the launcher state, so a slow server stops nothing else.
+//! and downloading from it never holds the launcher state, so a slow server stops nothing else.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,9 +10,9 @@ use gtcore::job::Job;
 use gtcore::{CoreError, Result};
 use launcher::integrity::installed_sha;
 use workshop_client::publish::{self, E_SIGN_IN, Published, Session, Submission};
-use workshop_client::source::{E_MOD_UNAVAILABLE, E_NO_SERVER, HttpSource, ModSource, RemoteMod};
+use workshop_client::source::{E_MOD_UNAVAILABLE, E_NO_SERVER, HttpSource, RemoteMod};
 use launcher::state::{LauncherState, PermissionPrompt};
-use launcher::update::{Coming, UpdateCheck, UpdateReport, add_with_dependencies, changeable, plan_add, plan_file};
+use launcher::update::{Addition, Coming, UpdateCheck, UpdateReport, changeable, plan_file};
 use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, State};
@@ -83,10 +83,12 @@ pub fn next_prompt(state: &mut LauncherState, ids: &[String]) -> Result<Option<P
     Ok(None)
 }
 
-/// Adds mod `id` and what it needs to the preset in use.
-pub fn install(state: &mut LauncherState, src: &dyn ModSource, id: &str) -> Result<Added> {
+/// Adds a mod and what it needs to the preset in use, which already has it when nothing was `found`.
+pub fn install(state: &mut LauncherState, found: Option<Addition>) -> Result<Added> {
     let before = state.active_profile_config()?.enabled;
-    add_with_dependencies(src, state, id)?;
+    if let Some(found) = found {
+        found.install(state)?;
+    }
     let profile = state.active_profile_config()?;
     let added: Vec<Named> = profile
         .enabled
@@ -178,12 +180,13 @@ pub async fn workshop_icon(app: AppHandle, id: String, version: String) -> Resul
 /// What installing mod `id` would add to the preset in use, with what each changes.
 #[tauri::command]
 pub async fn workshop_plan(app: AppHandle, id: String) -> Result<Vec<Coming>> {
-    with_server(app, move |state, server| plan_add(server, state, &id)).await
+    with_server(app, move |check, server| check.plan_add(server, &id)).await
 }
 
 #[tauri::command]
 pub async fn workshop_install(app: AppHandle, id: String) -> Result<Added> {
-    with_server(app, move |state, server| install(state, server, &id)).await
+    let found = with_server(app.clone(), move |check, server| check.add(server, &id)).await?;
+    on_state(app, move |state| install(state, found)).await
 }
 
 /// After an answer: the next of `ids` to allow.
@@ -221,7 +224,7 @@ fn signed<T>(account: &Mutex<Option<(String, Session)>>, url: &str, work: impl F
     }
 }
 
-/// The GitHub name signed in with, at the server now set.
+/// The name of the account signed in, at the server now set.
 #[tauri::command]
 pub async fn workshop_account(app: AppHandle, account: State<'_, Account>) -> Result<Option<String>> {
     let account = account.0.clone();

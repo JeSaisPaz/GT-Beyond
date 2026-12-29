@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use gtcore::settings::write_atomic;
 use gtcore::{CoreError, Manifest, Result, sha256_hex};
 
 use workshop_client::source::E_CHECKSUM;
@@ -106,9 +107,8 @@ pub(crate) fn verify(manifest: &Manifest, pinned: &str, remember: bool) -> Resul
         return Err(changed());
     }
     if remember {
-        let path = sidecar(manifest);
-        fs::write(&path, format!("{package} {files_sha} {now}\n"))
-            .map_err(|e| io_err(Path::new(&path), e))?;
+        let path = PathBuf::from(sidecar(manifest));
+        write_atomic(&path, format!("{package} {files_sha} {now}\n").as_bytes()).map_err(|e| io_err(&path, e))?;
     }
     Ok(())
 }

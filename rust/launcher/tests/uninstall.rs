@@ -78,6 +78,24 @@ fn only_the_saves_and_what_is_not_ours_stay() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_second_uninstall_finishes_what_an_open_log_stopped() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("again");
+    let data = root.join("data");
+    for name in ["setup.json", "launcher.json", "logs/held/play.log"] {
+        write(&data, name);
+    }
+    let held = data.join("logs/held");
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o555)).unwrap();
+    assert!(uninstall(&data, None, &[]).is_err());
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o755)).unwrap();
+    uninstall(&data, None, &[]).unwrap();
+    assert!(!data.exists(), "nothing of ours is left");
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_folder_that_is_not_gt_beyond_data_is_left_alone() {
     let root = scratch("other");
