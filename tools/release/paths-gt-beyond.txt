@@ -24,6 +24,8 @@ tools/release
 # Read by the tests of gtcore and the launcher, and by public_check.py.
 mods/samples
 runtime/mod/tests/data/tone440.ogg
+runtime/mod/pictures.hpp
+runtime/mod/replace.hpp
 runtime/mod/tests/data/box.gtcar
 runtime/mod/tests/data/box.1.gtpaint
 # The format of mods' cars; the tests of gtcar compare with the game's reader.
