@@ -1,0 +1,15 @@
+{
+  "version": "0.4.0",
+  "notes": "New: cars of your own\nMods can bring cars that were never in Gran Turismo, with their own 3D model, colours, paint designs, brand and logo, price and driving data. They drive in races, mirrors and replays, and stand in the dealership and your garage like any other car.\nA car can have an engine sound of its own: recordings that follow the engine speed, with turbo, blow-off and gear changes, or a changed sound of the game.\nIf you remove a mod, its cars leave your garage and your save keeps working. Put it back and they return.\nNew: GT Beyond Studio",
+  "pub_date": "2026-12-29T00:05:58Z",
+  "platforms": {
+    "windows-x86_64": {
+      "url": "https://github.com/JeSaisPaz/GT-Beyond/releases/download/v0.4.0/GT-Beyond_0.4.0_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSZTZIRHRzOWhYc3JiOVBoTmovcy91MG95bnFYeHBIckE1aVRIOXZGelVJbWJHWGp3M2VaMHF4bzR6YmRnVUIwQVZjRjJOSDN4SHdGbFF1VTdzYzc4bjlCTXNSWHhHUXdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTAyNzU4CWZpbGU6R1QtQmV5b25kXzAuNC4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjQuMApaVi9DeWloYVY1Y2ZGY1J2ZWgwekRZZVFmdFFCMnJvQzl4Q3F3aUVFWkFYN3REemdPNmVWdjYzYTVER1FUVTVtbGVqVzVUcjRFc0Z5MlhVdVZoVjRBUT09Cg=="
+    },
+    "linux-x86_64": {
+      "url": "https://github.com/JeSaisPaz/GT-Beyond/releases/download/v0.4.0/GT-Beyond_0.4.0_amd64.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSZTZIRHRzOWhYc2c1UE1IcDU1SExJTDdOemtmbkZIOGo5QXNvSVdRR2pzdUtGUzFlSGEzbjUwdDQ0dmJGTmx4VUN0Z3NHVUtlOGRvZnN4d3ZRSlByL0JuRlhCOTBYckFrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTAyNzU5CWZpbGU6R1QtQmV5b25kXzAuNC4wX2FtZDY0LkFwcEltYWdlCXZlcnNpb246MC40LjAKRnhLa3BHRk9lT3ljVVdoY04ydjAzUjk3NENTMlRtUGZoMHVVang2L0VYbStQTlYrMjMwU0F6aHBmVHlUYVVrUzBKTFFDQ3lRQS9PcWhmZnd5cU5URGc9PQo="
+    }
+  }
+}
