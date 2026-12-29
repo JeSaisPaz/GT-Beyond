@@ -1499,7 +1499,7 @@ dependencies = [
 
 [[package]]
 name = "gt-build"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "gtcore",
  "libc",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "gtcar"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bcdec_rs",
  "bevy_mikktspace",
@@ -1520,7 +1520,7 @@ dependencies = [
 
 [[package]]
 name = "gtcore"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aes",
  "cbc",
@@ -2149,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "launcher"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "flate2",
  "fs4",
@@ -5174,7 +5174,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workshop-client"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "gtcore",
  "rustls",
