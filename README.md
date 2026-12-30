@@ -48,9 +48,18 @@ release.
 ## What you need
 
 - An `.iso` image of your disc. Other formats (CSO and others) are refused.
-- 4 GB of free disk space.
-- A graphics card and driver with Vulkan.
-- 64-bit Windows 10 or 11, or a 64-bit Linux at least as new as Ubuntu 22.04.
+
+| | Minimum: 720p | Recommended: 1080p to 4K |
+|---|---|---|
+| Graphics, with Vulkan | about the speed of the AMD graphics built into a Ryzen 7000 desktop processor | a card of its own: GTX 1060 or as fast for 1080p, RTX 2070 SUPER or as fast for 4K |
+| Processor, 64-bit | 2 cores | 4 cores |
+| Memory | 4 GB | 8 GB |
+| Free disk space | 4 GB | 4 GB, on an SSD |
+| 64-bit system | Windows 10, or Linux as new as Ubuntu 22.04 | Windows 11, or Linux as new as Ubuntu 22.04 |
+
+Measured in a race with 0.6.0: the graphics built into a Ryzen 7 7800X3D reach full speed in 720p and about 65 % in
+1080p, an RTX 2070 SUPER reaches full speed in 4K with room to spare. The game used less than 1 GB of memory. The other
+values are estimates. A PC without Vulkan plays with the look "Original".
 
 ## Install
 
