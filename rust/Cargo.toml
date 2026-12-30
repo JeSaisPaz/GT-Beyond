@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["gtcar", "gtcore", "workshop-client", "gt-build", "launcher"]
+members = ["carmesh", "carpaint", "carread", "carrender", "gtcar", "gtcore", "workshop-client", "gt-build", "launcher"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "LicenseRef-MITNC-1.0"
 rust-version = "1.99"

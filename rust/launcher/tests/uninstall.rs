@@ -38,6 +38,8 @@ fn only_the_saves_and_what_is_not_ours_stay() {
         "data/build/gt_native",
         "data/game/controls.ini",
         "data/mods/a/mod.toml",
+        "data/liveries/a.night.txt",
+        "data/liveries/0a/car.gtcar",
         "data/settings.json",
         "data/settings.json.bad",
         "data/memstick/PSP/SAVEDATA/S/DATA.BIN",

@@ -17,11 +17,13 @@ import {
   homeMusic,
   onCarDrawn,
   onPad,
+  onProgress,
   openLog,
   play,
   shellInfo,
   workshopUpdate,
   type CoreError,
+  type LiveryProblem,
   type UpdateReport,
   type Widening,
 } from "../ipc.js";
@@ -155,6 +157,39 @@ function askWithoutGraphics(): Promise<AfterCrash | null> {
   ]);
 }
 
+/** Shows how many cars are painted while they are, with a button to stop. The answer takes it away. */
+async function showPainting(): Promise<() => void> {
+  let done: (() => void) | undefined;
+  const words = document.createElement("p");
+  words.setAttribute("role", "status");
+  const unlisten = await onProgress((now) => {
+    if (now.done >= now.total) {
+      done?.();
+      done = undefined; // a game that starts again may paint again
+      return;
+    }
+    words.textContent = t(lang, "play.painting", { now: String(now.done + 1), all: String(now.total) });
+    if (done) return;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    done = resolve;
+    void busy(lang, promise, [words]);
+  });
+  return () => {
+    unlisten();
+    done?.();
+  };
+}
+
+/** Which liveries were left out, and why as far as the player can do something. */
+async function tellLiveries(left: LiveryProblem[]): Promise<void> {
+  const why = (code: string): string => {
+    if (code === "E_LIVERY_IO") return t(lang, "play.livery.disk");
+    return t(lang, code === "E_LIVERY_OTHER_CAR" || code === "E_PSP_NO_CAR" ? "play.livery.car" : "play.livery.broken");
+  };
+  const lines = left.map((p) => t(lang, "play.livery", { livery: p.livery ? `${p.name}: ${p.livery}` : p.name, why: why(p.code) }));
+  await ask(lang, t(lang, "play.liveries"), [...new Set(lines)], [{ value: true, key: "close" }]);
+}
+
 /** Whether a game is being started: the other tiles, the car and Quit wait for it. */
 const held = (): boolean => find("[data-tiles]").getAttribute("aria-busy") === "true";
 const hold = (on: boolean): void => find("[data-tiles]").setAttribute("aria-busy", String(on));
@@ -173,18 +208,22 @@ async function playGame(button: HTMLButtonElement, ticker: Ticker, withoutMods =
     if (!document.querySelector(".gtile-play .portrait")) void homeCar().catch(() => null);
   };
   ticker.say(t(lang, "play.starting"));
+  const painted = await showPainting();
   try {
-    const outcome = await play(withoutMods);
+    const outcome = await play(withoutMods).finally(painted);
     back();
     const next =
       outcome.result === "crashed" ? await askAfterCrash(outcome) : outcome.result === "no_graphics" ? await askWithoutGraphics() : null;
     // A system without an editor for it: at least say why nothing opened.
     if (next === "log") await openLog().catch((error: CoreError) => ticker.say(problem(lang, error)));
     if (outcome.update) await tell(outcome.update, ticker);
+    if (outcome.liveries.length) await tellLiveries(outcome.liveries);
     if (next === "again" || next === "plain") await playGame(button, ticker, next === "plain" || withoutMods);
   } catch (error) {
     back();
     const { code } = error as CoreError;
+    // The player stopped the painting.
+    if (code === "E_CANCELLED") return ticker.say("");
     if (MOD_PROBLEMS.includes(code)) return location.replace("/mods.html");
     if (await offerUpdate(lang, error)) return;
     await ask(lang, t(lang, "play.failed"), [problem(lang, error)], [{ value: true, key: "close" }]);

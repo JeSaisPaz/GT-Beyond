@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use carpaint::made::prepare_launch;
 use gtcore::installer::{InstallReport, Installer};
 use gtcore::launch::{
     BUILTIN_MODS, E_PROFILE_EXISTS, E_PROFILE_MOD_MISSING, GameFiles, LaunchPlan, LaunchPaths, Library,
@@ -937,6 +938,9 @@ impl LauncherState {
         let preset = self.active_profile.clone();
         loop {
             let plan = self.prepare_play()?;
+            for left_out in prepare_launch(&plan, &self.paths.data_root, &Job::default())? {
+                eprintln!("gtlauncher: {} {}: {}", left_out.name, left_out.livery.unwrap_or_default(), left_out.message);
+            }
             let outcome = play(&plan, pads, window)?;
             self.after_play(&preset);
             if outcome != PlayOutcome::Again {

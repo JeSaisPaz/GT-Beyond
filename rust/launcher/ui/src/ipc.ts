@@ -177,11 +177,25 @@ export type GameEnd =
   | { result: "no_graphics"; log: string }
   | { result: "crashed"; status: string; message: string | null; log: string; mods: string[] };
 
+/** A livery whose car was not in the game; `livery` is null when none of the mod's can be read. */
+export interface LiveryProblem {
+  mod_id: string;
+  name: string;
+  livery: string | null;
+  id: string | null;
+  code: string;
+  message: string;
+}
+
 export type PlayOutcome = GameEnd & {
   update: UpdateReport | null;
+  liveries: LiveryProblem[];
 };
 
-/** Start the game; resolves once it has ended and the window is back. */
+/**
+ * Start the game; resolves once it has ended and the window is back. Before that it paints the cars of mods' liveries:
+ * `onProgress` tells how many, `cancelJob` stops it.
+ */
 export const play = (withoutMods = false): Promise<PlayOutcome> =>
   window.__TAURI__.core.invoke("play", { withoutMods });
 

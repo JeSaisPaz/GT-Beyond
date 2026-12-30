@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use gtcore::CoreError;
+use carpaint::made::{LiveryProblem, prepare_launch};
 use launcher::play::{E_PLAY_BUSY, PadCtl, PlayOutcome, WindowCtl, play as run_game};
 use launcher::setup::Stage;
 use launcher::update::{UpdateCheck, UpdateReport};
@@ -12,7 +13,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_opener::OpenerExt;
 
 use super::cars::Cars;
-use super::setup::{Launcher, data_dir};
+use super::setup::{Jobs, Launcher, data_dir, job};
 use super::shell::Shell;
 
 const E_OPEN: &str = "E_OPEN";
@@ -74,6 +75,8 @@ pub struct Played {
     outcome: PlayOutcome,
     /// What the update before the game did; none without a mod server.
     update: Option<UpdateReport>,
+    /// The liveries whose cars were not in the game.
+    liveries: Vec<LiveryProblem>,
 }
 
 /// Update the preset's mods, start the game and wait for it, with the launcher out of the way.
@@ -108,6 +111,8 @@ pub async fn play(app: AppHandle, window: WebviewWindow, without_mods: bool) -> 
             Ok((update, plan))
         })?;
         loop {
+            // Cars are painted here, while other commands answer: `cancel_job` stops it, and the game does not start.
+            let liveries = prepare_launch(&plan, &data, &job(app.clone(), app.state::<Jobs>().start()))?;
             let outcome = run_game(&plan, &Pads(app.clone()), &Window(window.clone()))?;
             let next = launcher.with(&data, |state| {
                 state.after_play(&preset);
@@ -115,7 +120,7 @@ pub async fn play(app: AppHandle, window: WebviewWindow, without_mods: bool) -> 
             })?;
             match next {
                 Some(again) => plan = again,
-                None => return Ok(Played { outcome, update }),
+                None => return Ok(Played { outcome, update, liveries }),
             }
         }
     })

@@ -390,7 +390,7 @@ test("play tells what the update did, asks about a held one and sends a clash to
   answers = {
     shell_info: () => ({ version: "1", lang: "en", art: [] }),
     home_car: () => ({ code: "a_1", name: "Honda A '01", maker: "Honda", drawn: false }),
-    play: () => ({ result: "crashed", status: "exit status: 3", message: "the game's font files are missing", log: "/d/logs/play.log", mods: [], update }),
+    play: () => ({ result: "crashed", status: "exit status: 3", message: "the game's font files are missing", log: "/d/logs/play.log", mods: [], update, liveries: [] }),
   };
   await open("home");
   // The disc's small picture stands on the tray until the game has drawn the car.
@@ -421,7 +421,7 @@ test("play tells what the update did, asks about a held one and sends a clash to
   assert.ok(news.includes("hud"), news);
 
   // Without a graphics driver the reason is said in words, not as a crash with its exit code.
-  answers.play = () => ({ result: "no_graphics", log: "/d/logs/play.log" });
+  answers.play = () => ({ result: "no_graphics", log: "/d/logs/play.log", liveries: [] });
   await goTo((b) => b.dataset.key === "home.play");
   await press("accept");
   const noGraphics = document.querySelector("dialog.ask")!.textContent!;
@@ -430,7 +430,7 @@ test("play tells what the update did, asks about a held one and sends a clash to
   await press("accept");
 
   // With mods loaded, the crash names them all and offers the same save without them.
-  answers.play = () => ({ result: "crashed", status: "exit status: 3", log: "/d/logs/play.log", mods: ["Grip", "Hook"] });
+  answers.play = () => ({ result: "crashed", status: "exit status: 3", log: "/d/logs/play.log", mods: ["Grip", "Hook"], liveries: [] });
   await goTo((b) => b.dataset.key === "home.play");
   await press("accept");
   assert.ok(document.querySelector("dialog.ask")!.textContent!.includes("Grip, Hook"));
@@ -661,7 +661,7 @@ test("a car is found by maker and by words, and chosen with the pad alone", asyn
 });
 
 test("back from the cars the car button is selected, and the game's end asks for the drawing again", async () => {
-  answers = { home_car: () => ({ code: "a_1", name: "Honda A '01", maker: "Honda", drawn: false }), play: () => ({ result: "closed", update: null }) };
+  answers = { home_car: () => ({ code: "a_1", name: "Honda A '01", maker: "Honda", drawn: false }), play: () => ({ result: "closed", update: null, liveries: [] }) };
   await open("home", "?first");
   await goTo((b) => b.matches(".car-choice"));
   await press("accept");
@@ -789,10 +789,50 @@ test("while Play prepares the home screen stays", async () => {
   await press("back");
   assert.equal(went.length, before);
   assert.deepEqual(dialogs(), []);
-  game.resolve({ result: "closed", update: null });
+  game.resolve({ result: "closed", update: null, liveries: [] });
   await settle();
   await tap(".gtile-mods");
   assert.equal(went.at(-1), "/mods.html");
+});
+
+test("cars are painted in sight, can be stopped, and what was left out is told after the game", async () => {
+  let game = Promise.withResolvers<unknown>();
+  answers = { home_car: () => null, play: () => game.promise };
+  await open("home", "?painting");
+  const start = async () => {
+    await goTo((b) => b.dataset.key === "home.play");
+    await press("accept");
+  };
+  const progress = async (done: number, total: number) => {
+    heard["job-progress"]!({ payload: { done, total } as unknown as string });
+    await settle();
+  };
+  await start();
+  assert.deepEqual(dialogs(), []);
+  await progress(1, 5);
+  const words = () => document.querySelector("dialog.busy")?.textContent ?? "";
+  assert.ok(words().includes("Painting cars (2 of 5)"), words());
+  await progress(2, 5);
+  assert.ok(words().includes("(3 of 5)"), words());
+  await press("accept");
+  assert.equal(called("cancel_job").length, 1);
+  game.reject({ code: "E_CANCELLED", message: "cancelled" });
+  await settle();
+  assert.deepEqual(dialogs(), [], "a stop needs no word");
+  assert.equal(focused().dataset.key, "home.play");
+
+  game = Promise.withResolvers();
+  await start();
+  await progress(0, 1);
+  await progress(1, 1);
+  assert.deepEqual(dialogs(), [], "the game is on its way");
+  const left = { mod_id: "a", name: HOSTILE, livery: "Blue", code: "E_LIVERY_OTHER_CAR", message: "x" };
+  game.resolve({ result: "closed", update: null, liveries: [left, { ...left, livery: null, code: "E_LIVERY" }, { ...left, livery: "Red", code: "E_LIVERY_IO" }] });
+  await settle();
+  const said = document.querySelector("dialog.ask")!.textContent!;
+  assert.ok(said.includes(`${HOSTILE}: Blue`) && said.includes("another version of the car") && said.includes("could not be painted") && said.includes("not enough disk space"), said);
+  await press("accept");
+  assert.deepEqual(dialogs(), []);
 });
 
 test("a late answer of the server does not replace the page asked for since", async () => {
@@ -1051,7 +1091,7 @@ test("a newer GT Beyond is told once a start, waits for the game and is installe
   look.resolve(newer);
   await settle();
   assert.equal(document.querySelector("dialog"), null);
-  game.resolve({ result: "closed", update: null });
+  game.resolve({ result: "closed", update: null, liveries: [] });
   await new Promise((resolve) => setTimeout(resolve, 600));
   let dialog = document.querySelector("dialog.ask")!;
   assert.equal(dialog.querySelector("h2")!.textContent, "GT Beyond 0.3.3 is ready");

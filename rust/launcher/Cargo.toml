@@ -27,6 +27,7 @@ required-features = ["test-tools"]
 [dependencies]
 fs4 = "=1.1.1"
 gtcore = { path = "../gtcore" }
+carpaint = { path = "../carpaint" }
 workshop-client = { path = "../workshop-client" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

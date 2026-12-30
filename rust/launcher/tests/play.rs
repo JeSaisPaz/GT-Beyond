@@ -383,3 +383,40 @@ fn a_game_that_outlives_its_launcher_keeps_the_save_to_itself() {
         thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+fn a_livery_that_cannot_be_painted_does_not_stop_the_game() {
+    let _one = one();
+    let root = root("livery");
+    let (mut state, id) = with_a_mod(&root);
+    let made = |plan: &LaunchPlan| plan.argv.iter().position(|a| a == "--made-dir").map(|at| plan.argv[at + 1].clone());
+    assert_eq!(made(&state.launch_plan().unwrap()), None, "no mod with a livery");
+
+    let folder = PathBuf::from(&state.launch_plan().unwrap().badges.mods.iter().find(|m| m.id == id).unwrap().path);
+    fs::create_dir_all(folder.join("liveries")).unwrap();
+    fs::write(folder.join("liveries/x.toml"), "schema = 1").unwrap();
+    let plan = state.launch_plan().unwrap();
+    assert_eq!(made(&plan), plan.made_dir);
+    assert_eq!(plan.made_dir.as_deref(), Some(&*root.join("liveries").to_string_lossy()));
+    let screen = Screen::new(&root);
+    assert_eq!(state.play(&screen, &screen).unwrap(), PlayOutcome::Closed);
+    assert!(lines(root.join("argv")).contains(&"--made-dir".to_string()));
+}
+
+#[test]
+fn painted_cars_go_when_no_mod_has_used_them_for_long() {
+    let _one = one();
+    let root = root("old-cars");
+    let mut state = open(&root, &fake_game(&root, "exit 0"));
+    let car = |digit: &str, days: u64| {
+        let folder = root.join("liveries").join(digit.repeat(64));
+        fs::create_dir_all(&folder).unwrap();
+        let list = fs::File::create(folder.join("files.json")).unwrap();
+        list.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 24 * 3600)).unwrap();
+        folder
+    };
+    let (old, new) = (car("a", 31), car("b", 29));
+    let screen = Screen::new(&root);
+    assert_eq!(state.play(&screen, &screen).unwrap(), PlayOutcome::Closed);
+    assert!(!old.exists() && new.is_dir());
+}

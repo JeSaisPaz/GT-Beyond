@@ -7,12 +7,17 @@ README.md
 THIRD_PARTY.md
 rust/Cargo.toml
 rust/Cargo.lock
+rust/carmesh
+rust/carpaint
+rust/carread
+rust/carrender
 rust/gt-build
 rust/gtcar
 rust/gtcore
 rust/launcher
 rust/workshop-client
 third_party/build_ffmpeg.sh
+third_party/xatlas
 # The gtts compiler the launcher packs for its lessons.
 api
 tools/adhoc/lib
@@ -34,4 +39,5 @@ runtime/mod/gtcar.hpp
 runtime/mod/gtcar.cpp
 runtime/mod/tests/gtcar_tests.cpp
 scan/known_hashes.json
+schemas/livery.schema.json
 schemas/mod.schema.json

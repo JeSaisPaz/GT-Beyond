@@ -67,7 +67,8 @@ def main():
     out, game, *others = map(Path, sys.argv[1:])
     parts = [(ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8")]
     parts += crate_notices(ROOT, ["launcher", "gt-build"]) + json.loads(game.read_text(encoding="utf-8"))
-    parts += titled("fonts", licence_files(ROOT / "rust/launcher/ui/fonts"))
+    parts += titled("xatlas", licence_files(ROOT / "third_party/xatlas"))
+    parts += titled("fonts", licence_files(ROOT / "rust/launcher/ui/fonts") + licence_files(ROOT / "rust/carpaint/assets"))
     typescript = ROOT / "rust/launcher/ui/node_modules/typescript"
     parts += titled("TypeScript", [typescript / "LICENSE.txt", typescript / "ThirdPartyNoticeText.txt"])
     for f in others:

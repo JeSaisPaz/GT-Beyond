@@ -18,6 +18,10 @@ runtime
 rust/Cargo.toml
 rust/Cargo.lock
 # gtcar, gtcore and workshop-client are also in GT-Beyond; gtmod, the mod server and GT Beyond Studio build on them.
+rust/carmesh
+rust/carpaint
+rust/carread
+rust/carrender
 rust/gtcar
 rust/gtcore
 rust/workshop-client

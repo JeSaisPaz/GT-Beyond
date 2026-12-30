@@ -14,7 +14,7 @@ pub const E_UNINSTALL_IO: &str = "E_UNINSTALL_IO";
 
 /// Folders and files of the data folder that hold nothing of the player's.
 const OURS: &[&str] = &[
-    "art", "build", "cache", "disc", "game", "learn", "mods", "webview", "grants.json", "learn.json",
+    "art", "build", "cache", "disc", "game", "learn", "liveries", "mods", "webview", "grants.json", "learn.json",
     "settings.json", "settings.json.bad",
 ];
 
