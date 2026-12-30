@@ -4,6 +4,8 @@ Gran Turismo PSP as a native PC game for Windows and Linux. No emulator: the lau
 game on your own computer from your own disc image, and adds sharper graphics, controller and mouse
 support, mods and presets.
 
+**[Website](https://gtbeyond.android-dev-network.win) · [Discord](https://discord.gg/bjzzBpYZb8) · [Download](https://github.com/JeSaisPaz/GT-Beyond/releases) · [Make mods with GT Beyond Studio](https://github.com/JeSaisPaz/GT-Beyond-Studio)**
+
 **This is a public beta.** Expect faults, and keep a copy of saves you care about.
 
 **You need your own disc: Gran Turismo PSP, EU, UCES01245, version 2.00. No game data is included or can be provided.** The UMD and the PlayStation Store releases of that version all work.
