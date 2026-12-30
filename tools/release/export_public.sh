@@ -25,7 +25,7 @@ fi
 # The workspace members each repository has (rust/Cargo.toml).
 declare -A members=(
     [GT-Beyond]='"carmesh", "carpaint", "carread", "carrender", "gtcar", "gtcore", "workshop-client", "gt-build", "launcher", "sandbox", "discbox", "gttrack", "trackmake", "trackprep"'
-    [GT-PSP-Decomp]='"carmesh", "carpaint", "carread", "carrender", "gtcar", "gtcore", "workshop-client", "gtts-vm", "gtts-vm-ffi", "gtmod", "repo-server", "ptr32", "r9", "hdart", "gttrack", "trackmake", "sandbox", "discbox"'
+    [GT-PSP-Decomp]='"carmesh", "carpaint", "carread", "carrender", "gtcar", "gtcore", "workshop-client", "gtts-vm", "gtts-vm-ffi", "gtmod", "repo-server", "ptr32", "r9", "hdart", "gttrack", "trackmake", "trackprep", "sandbox", "discbox"'
 )
 
 status=0

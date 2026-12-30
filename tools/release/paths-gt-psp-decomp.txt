@@ -27,6 +27,7 @@ rust/carrender
 rust/gtcar
 rust/gttrack
 rust/trackmake
+rust/trackprep
 rust/gtcore
 rust/sandbox
 rust/discbox
