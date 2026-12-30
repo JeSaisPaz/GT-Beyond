@@ -142,6 +142,21 @@ pub fn update_page(app: AppHandle) -> Result<(), CoreError> {
     app.opener().open_url(RELEASE_PAGE, None::<&str>).map_err(|e| CoreError::new(E_REPORT, e.to_string()))
 }
 
+/// Our Discord server and website, as the site has them (GT-Beyond-site/src/address.ts). The screen
+/// names neither address: it can have only these two opened.
+const DISCORD_PAGE: &str = "https://discord.gg/bjzzBpYZb8";
+const WEBSITE: &str = "https://gtbeyond.android-dev-network.win";
+
+#[tauri::command]
+pub fn discord_page(app: AppHandle) -> Result<(), CoreError> {
+    app.opener().open_url(DISCORD_PAGE, None::<&str>).map_err(|e| CoreError::new(E_REPORT, e.to_string()))
+}
+
+#[tauri::command]
+pub fn website_page(app: AppHandle) -> Result<(), CoreError> {
+    app.opener().open_url(WEBSITE, None::<&str>).map_err(|e| CoreError::new(E_REPORT, e.to_string()))
+}
+
 /// Opens a pre-filled GitHub issue in the player's browser.
 #[tauri::command]
 pub fn report(app: AppHandle, screen: String, key: String, lang: String) -> Result<(), CoreError> {

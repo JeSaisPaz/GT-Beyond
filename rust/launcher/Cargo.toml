@@ -27,7 +27,10 @@ required-features = ["test-tools"]
 [dependencies]
 fs4 = "=1.1.1"
 gtcore = { path = "../gtcore" }
+discbox = { path = "../discbox" }
+gttrack = { path = "../gttrack" }
 carpaint = { path = "../carpaint" }
+trackprep = { path = "../trackprep" }
 workshop-client = { path = "../workshop-client" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -66,6 +69,10 @@ windows-sys = { version = "=0.61.2", features = [
 ] }
 
 [dev-dependencies]
+wat = "1"
+libm = "0.2" # gttrack's sample track
+trackmake = { path = "../trackmake" } # the tracks of trackprep's tests
+gtcar = { path = "../gtcar" }
 tauri = { version = "=2.13.1", features = ["test"] }
 flate2 = "=1.1.11"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

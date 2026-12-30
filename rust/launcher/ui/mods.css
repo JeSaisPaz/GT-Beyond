@@ -36,7 +36,7 @@
 .card-list .card-art { height: 100%; }
 .card-art img { max-width: 100%; max-height: 100%; object-fit: contain; }
 /* No picture of its own: the wheel of the Mods tile. */
-.card-art:empty { background: url("/icons/mods.svg") center / auto 82% no-repeat; }
+.card-art:empty { background: url("/icons/mods.webp") center / contain no-repeat; }
 
 .card-name { grid-area: name; overflow-wrap: anywhere; }
 .card-version { grid-area: version; color: var(--muted); font-size: 0.8rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

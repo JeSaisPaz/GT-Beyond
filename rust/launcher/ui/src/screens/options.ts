@@ -10,6 +10,8 @@ import { loadStrings, localize, t, type Lang } from "../i18n.js";
 import {
   bindControl,
   capturePad,
+  deleteConverted,
+  discordPage,
   graphicsCards,
   hdPackPage,
   homeCar,
@@ -24,10 +26,13 @@ import {
   setServer,
   setVolumes,
   shellInfo,
+  websitePage,
   type Binding,
   type CoreError,
   type Folder,
   type Options,
+  type CarLighting,
+  type TrackDetail,
   type ScreenMode,
   type Source,
 } from "../ipc.js";
@@ -143,6 +148,8 @@ function displayTab(): HTMLElement[] {
     value,
     label: t(lang, key),
   }));
+  const lightings: Choice<CarLighting>[] = (["original", "modern"] as const).map((value) => ({ value, label: t(lang, `options.car_lighting.${value}`) }));
+  const trackDetails: Choice<TrackDetail>[] = (["full", "lower"] as const).map((value) => ({ value, label: t(lang, `options.track_detail.${value}`) }));
   /** The values 0, 1, … under these texts. */
   const levels = (...keys: string[]): Choice<number>[] => keys.map((key, value) => ({ value, label: t(lang, key) }));
   /** A setting of the graphics card's drawing: Original has none. */
@@ -160,6 +167,12 @@ function displayTab(): HTMLElement[] {
   ];
   const report = button("plain", "options.report", t(lang, "options.report"));
   report.addEventListener("click", () => dispatch("select"));
+  const link = (key: string, page: () => Promise<void>) => {
+    const made = button("plain", key, t(lang, key));
+    explain(made, "");
+    made.addEventListener("click", () => void page().catch(() => say(t(lang, "report.failed"), true)));
+    return made;
+  };
   return [
     section(
       "options.section.pc",
@@ -197,6 +210,12 @@ function displayTab(): HTMLElement[] {
       enhancedOnly("options.hd_art", "options.about.hd_art", [{ value: false, label: t(lang, "options.off") }, { value: true, label: t(lang, "options.on") }], options.hd_art, (value) =>
         setOption({ setting: "hd_art", value }),
       ),
+      enhancedOnly("options.track_detail", "options.about.track_detail", trackDetails, options.track_detail, (value) =>
+        setOption({ setting: "track_detail", value }),
+      ),
+      enhancedOnly("options.car_lighting", "options.about.car_lighting", lightings, options.car_lighting, (value) =>
+        setOption({ setting: "car_lighting", value }),
+      ),
       packField(),
     ),
     section(
@@ -210,7 +229,7 @@ function displayTab(): HTMLElement[] {
       carField(),
       serverField(),
     ),
-    section("options.section.help", report),
+    section("options.section.help", report, link("options.discord", discordPage), link("options.website", websitePage)),
   ];
 }
 
@@ -544,6 +563,17 @@ function foldersTab(): HTMLElement[] {
       moving.addEventListener("click", () => (options.movable ? void move() : say(t(lang, "options.move.forced"), true)));
       made.append(moving);
     }
+    if (which === "converted") {
+      const size = element("span", "", t(lang, "options.converted.size", { size: String(options.converted_mb) }));
+      const remove = button("plain", "options.converted.delete", t(lang, "options.converted.delete"));
+      explain(remove, "options.converted.about");
+      remove.addEventListener("click", () =>
+        deleteConverted()
+          .then(() => (size.textContent = t(lang, "options.converted.size", { size: "0" })))
+          .catch((error: CoreError) => say(problem(lang, error), true)),
+      );
+      made.append(size, remove);
+    }
     return made;
   };
   return [
@@ -552,6 +582,7 @@ function foldersTab(): HTMLElement[] {
       row("options.data", options.data, "data"),
       row("options.disc", options.disc, "disc"),
       row("options.saves", options.saves, "saves"),
+      row("options.converted", options.converted, "converted"),
     ),
   ];
 }

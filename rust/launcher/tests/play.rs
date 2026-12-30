@@ -11,6 +11,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gtcore::art::Lang;
+use carpaint::Layouts;
+use carpaint::made::prepare_launch;
+use gtcore::job::Job;
 use gtcore::launch::{GameFiles, LaunchPlan};
 use gtcore::settings::{RendererMode, ScreenMode};
 use launcher::play::{E_PLAY_BUSY, E_PLAY_SPAWN, PadCtl, PlayOutcome, WindowCtl, play};
@@ -403,6 +406,101 @@ fn a_livery_that_cannot_be_painted_does_not_stop_the_game() {
     assert!(lines(root.join("argv")).contains(&"--made-dir".to_string()));
 }
 
+#[path = "../../trackprep/tests/common/mod.rs"]
+mod tracks;
+
+#[test]
+fn tracks_that_cannot_be_made_are_named_and_do_not_stop_the_game() {
+    let _one = one();
+    let root = root("track");
+    let (mut state, id) = with_a_mod(&root);
+    let flag = |plan: &LaunchPlan| plan.argv.iter().position(|a| a == "--tracks-dir").map(|at| plan.argv[at + 1].clone());
+    assert_eq!(flag(&state.launch_plan().unwrap()), None, "no mod with a track");
+
+    let folder = PathBuf::from(&state.launch_plan().unwrap().badges.mods.iter().find(|m| m.id == id).unwrap().path);
+    let track = tracks::of(&tracks::roads::ring(), &root);
+    let file = tracks::put(&track, folder.parent().unwrap(), folder.file_name().unwrap().to_str().unwrap(), "ring");
+    fs::write(file.with_file_name("broken.gttrack"), "x").unwrap();
+    let plan = state.launch_plan().unwrap();
+    assert_eq!(flag(&plan), plan.tracks_dir);
+    let cache = PathBuf::from(plan.tracks_dir.as_ref().unwrap());
+    assert_eq!(cache, root.join("tracks"));
+
+    // Without the builder, which makes them (`gt-build/tests/track_helper.rs`).
+    let said = trackprep::prepare_launch(&plan, &root, Path::new(""), &Job::default()).unwrap();
+    let said: Vec<_> = said.iter().map(|p| (p.id.as_str(), p.code.as_str())).collect();
+    assert_eq!(said, [("broken", trackprep::E_TRACK_FILE), ("ring", trackprep::E_TRACK_IO)]);
+    assert!(!cache.join(format!("{id}.ring.txt")).exists());
+
+    let screen = Screen::new(&root);
+    assert_eq!(state.play(&screen, &screen).unwrap(), PlayOutcome::Closed);
+    assert!(lines(root.join("argv")).contains(&"--tracks-dir".to_string()));
+}
+
+#[test]
+fn without_the_other_mod_the_livery_is_off() {
+    let _one = one();
+    let root = root("other-mod");
+    let (mut state, id) = with_a_mod(&root);
+    let mut install = |name: &str, more: &str, livery: &str| {
+        let dir = root.join("from").join(name);
+        fs::create_dir_all(dir.join("liveries")).unwrap();
+        let toml = format!("id = \"{name}\"\nname = \"The {name}\"\nversion = \"1.0.0\"\nauthor = \"t\"\ngame = \"UCES01245@2.00\"\napi = \"^1.7\"\n{more}");
+        fs::write(dir.join("mod.toml"), toml).unwrap();
+        if livery.is_empty() {
+            fs::remove_dir(dir.join("liveries")).unwrap();
+        } else {
+            fs::write(dir.join("liveries/night.toml"), livery).unwrap();
+        }
+        state.install_from_dir(&dir).unwrap();
+        state.enable_mod(name).unwrap();
+    };
+    install("fox-pack", "", "");
+    let livery = format!("schema = \"gt.livery.v1\"\nname = \"Night\"\ncar = \"fox-pack:fox\"\nbase = \"#1c4fa0\"\ncar_sha256 = \"{}\"\n", "0".repeat(64));
+    install("night", "depends = [\"fox-pack\"]\n", &livery);
+    install("more", "depends = [\"night\"]\n", "");
+    let running = |state: &mut LauncherState| {
+        let plan = state.prepare_play().unwrap();
+        let on: Vec<String> = plan.badges.mods.iter().map(|m| m.id.clone()).collect();
+        (on, plan.left_out.iter().map(ToString::to_string).collect::<Vec<_>>(), plan.save_dir)
+    };
+    let (on, left, save) = running(&mut state);
+    assert_eq!((on.len(), left), (4, vec![]));
+    let left = prepare_launch(&state.prepare_play().unwrap(), &root, &Layouts::here(), &Job::default()).unwrap();
+    assert!(left.len() == 1 && left[0].code == "E_LIVERY_OTHER_CAR" && left[0].message.contains("fox-pack 1.0.0 has no car fox"), "{left:?}");
+
+    // Switched off, and then its folder is gone: said each time, and every other mod is on.
+    let needs = |id: &str, other: &str| format!("The {id} needs the mod {other}, which is not on");
+    state.disable_mod("fox-pack").unwrap();
+    let wanted = vec![needs("night", "The fox-pack"), needs("more", "The night")];
+    assert_eq!(running(&mut state), (vec![id.clone()], wanted.clone(), save.clone()));
+    state.enable_mod("fox-pack").unwrap();
+    assert_eq!(running(&mut state).0.len(), 4, "back as it was");
+    let folder = state.paths.mods_dir.join("fox-pack");
+    fs::rename(&folder, root.join("away")).unwrap();
+    let (on, left, _) = running(&mut state);
+    let gone = "fox-pack is not installed".to_string();
+    assert_eq!((on, left), (vec![id.clone()], vec![gone, needs("night", "fox-pack"), needs("more", "The night")]));
+    fs::rename(root.join("away"), &folder).unwrap();
+    assert_eq!(running(&mut state).0.len(), 4);
+
+    // Installed under another GT Beyond, whose library was older or newer.
+    let toml = folder.join("1.0.0/mod.toml");
+    let was = fs::read_to_string(&toml).unwrap();
+    for (api, why) in [("~1.6", "was made for an older GT Beyond and needs an update"), ("^1.99", "needs a newer GT Beyond")] {
+        fs::write(&toml, was.replace("^1.7", api)).unwrap();
+        let (on, left, _) = running(&mut state);
+        assert_eq!((on, left), (vec![id.clone()], vec![format!("The fox-pack {why}"), needs("night", "The fox-pack"), needs("more", "The night")]));
+    }
+    fs::write(&toml, was).unwrap();
+
+    // With none of its mods left the preset keeps its save.
+    state.disable_mod(&id).unwrap();
+    state.disable_mod("fox-pack").unwrap();
+    let (on, left, same) = running(&mut state);
+    assert_eq!((on, left, same), (vec![], wanted, save));
+}
+
 #[test]
 fn painted_cars_go_when_no_mod_has_used_them_for_long() {
     let _one = one();
@@ -419,4 +517,42 @@ fn painted_cars_go_when_no_mod_has_used_them_for_long() {
     let screen = Screen::new(&root);
     assert_eq!(state.play(&screen, &screen).unwrap(), PlayOutcome::Closed);
     assert!(!old.exists() && new.is_dir());
+}
+
+#[test]
+fn a_mod_whose_disc_is_not_converted_is_off_with_what_needs_it_and_keeps_the_save() {
+    let _one = one();
+    let root = root("disc");
+    let (mut state, id) = with_a_mod(&root);
+    let part = "0".repeat(64);
+    let disc = format!(
+        "[disc]\ngame = \"gtx\"\nname = \"Gran Turismo 3\"\nconverter = \"c.wasm\"\nmakes = [\"tracks\"]\nspace = 1\n\
+         [[disc.versions]]\nlabel = \"Europe\"\nboot = \"SCES_502.94\"\npart = \"{part}\"\n"
+    );
+    for (name, more) in [("rings", disc.as_str()), ("night", "depends = [\"rings\"]\n")] {
+        let dir = root.join("from").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let toml = format!("id = \"{name}\"\nname = \"The {name}\"\nversion = \"1.0.0\"\nauthor = \"t\"\ngame = \"UCES01245@2.00\"\napi = \"^1.8\"\n{more}");
+        fs::write(dir.join("mod.toml"), toml).unwrap();
+        fs::write(dir.join("c.wasm"), b"\0asm").unwrap();
+        state.install_from_dir(&dir).unwrap();
+        state.enable_mod(name).unwrap();
+    }
+    assert_eq!(state.disc_mods(&state.active_profile.clone()).unwrap().len(), 1);
+    let plan = state.prepare_play().unwrap();
+    let on: Vec<&str> = plan.badges.mods.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(on, [id.as_str()]);
+    let left: Vec<String> = plan.left_out.iter().map(ToString::to_string).collect();
+    assert_eq!(left, ["The rings needs the disc image of Gran Turismo 3", "The night needs the mod The rings, which is not on"]);
+    // The reason of the conversion takes the place of "no image".
+    let failed = gtcore::launch::LeftOut {
+        mod_id: "rings".into(),
+        name: "The rings".into(),
+        why: gtcore::launch::WhyLeftOut::ConvertCancelled,
+    };
+    let preset = state.active_profile.clone();
+    assert_eq!(state.prepare_play_after_discs(&preset, std::slice::from_ref(&failed)).unwrap().left_out[0], failed);
+    // Without it the game still has the preset's save for mods.
+    state.disable_mod(&id).unwrap();
+    assert_eq!(state.prepare_play().unwrap().save_dir, plan.save_dir);
 }

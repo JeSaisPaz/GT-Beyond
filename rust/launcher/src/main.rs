@@ -331,6 +331,9 @@ fn build(builder: Option<PathBuf>, data: Option<PathBuf>) -> std::result::Result
 }
 
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|mode| mode == carpaint::LAY_OUT) {
+        std::process::exit(carpaint::lay_out_for_another());
+    }
     if let Err(error) = run() {
         eprintln!("gtlauncher: {error}");
         std::process::exit(1);

@@ -390,7 +390,7 @@ test("play tells what the update did, asks about a held one and sends a clash to
   answers = {
     shell_info: () => ({ version: "1", lang: "en", art: [] }),
     home_car: () => ({ code: "a_1", name: "Honda A '01", maker: "Honda", drawn: false }),
-    play: () => ({ result: "crashed", status: "exit status: 3", message: "the game's font files are missing", log: "/d/logs/play.log", mods: [], update, liveries: [] }),
+    play: () => ({ result: "crashed", status: "exit status: 3", message: "the game's font files are missing", log: "/d/logs/play.log", mods: [], update, liveries: [], tracks: [], chosen: [] }),
   };
   await open("home");
   // The disc's small picture stands on the tray until the game has drawn the car.
@@ -421,7 +421,7 @@ test("play tells what the update did, asks about a held one and sends a clash to
   assert.ok(news.includes("hud"), news);
 
   // Without a graphics driver the reason is said in words, not as a crash with its exit code.
-  answers.play = () => ({ result: "no_graphics", log: "/d/logs/play.log", liveries: [] });
+  answers.play = () => ({ result: "no_graphics", log: "/d/logs/play.log", liveries: [], tracks: [], chosen: [] });
   await goTo((b) => b.dataset.key === "home.play");
   await press("accept");
   const noGraphics = document.querySelector("dialog.ask")!.textContent!;
@@ -430,13 +430,13 @@ test("play tells what the update did, asks about a held one and sends a clash to
   await press("accept");
 
   // With mods loaded, the crash names them all and offers the same save without them.
-  answers.play = () => ({ result: "crashed", status: "exit status: 3", log: "/d/logs/play.log", mods: ["Grip", "Hook"], liveries: [] });
+  answers.play = () => ({ result: "crashed", status: "exit status: 3", log: "/d/logs/play.log", mods: ["Grip", "Hook"], liveries: [], tracks: [], chosen: [] });
   await goTo((b) => b.dataset.key === "home.play");
   await press("accept");
   assert.ok(document.querySelector("dialog.ask")!.textContent!.includes("Grip, Hook"));
   await goTo((b) => b.dataset.key === "play.withoutMods");
   await press("accept");
-  assert.deepEqual(called("play").slice(-2), [{ withoutMods: false }, { withoutMods: true }]);
+  assert.deepEqual(called("play").slice(-2), [{ withoutMods: false, without: [], discs: { picked: {}, without: [], retry: [] } }, { withoutMods: true, without: [], discs: { picked: {}, without: [], retry: [] } }]);
   await goTo((b) => b.dataset.key === "close");
   await press("accept");
 
@@ -661,7 +661,7 @@ test("a car is found by maker and by words, and chosen with the pad alone", asyn
 });
 
 test("back from the cars the car button is selected, and the game's end asks for the drawing again", async () => {
-  answers = { home_car: () => ({ code: "a_1", name: "Honda A '01", maker: "Honda", drawn: false }), play: () => ({ result: "closed", update: null, liveries: [] }) };
+  answers = { home_car: () => ({ code: "a_1", name: "Honda A '01", maker: "Honda", drawn: false }), play: () => ({ result: "closed", update: null, liveries: [], tracks: [], chosen: [] }) };
   await open("home", "?first");
   await goTo((b) => b.matches(".car-choice"));
   await press("accept");
@@ -708,6 +708,13 @@ test("a volume is heard on the way through its list and kept when it is chosen",
   await goTo((b) => b.dataset.key === "options.car");
   await press("accept");
   assert.equal(went.at(-1), "/cars.html");
+
+  // Our Discord and website: the pad reaches them, and the screen hands the shell no address.
+  for (const [key, command] of [["options.discord", "discord_page"], ["options.website", "website_page"]]) {
+    await goTo((b) => b.dataset.key === key);
+    await press("accept");
+    assert.equal(called(command!).length, 1);
+  }
 });
 
 /** A click without waiting for what it starts. */
@@ -789,13 +796,13 @@ test("while Play prepares the home screen stays", async () => {
   await press("back");
   assert.equal(went.length, before);
   assert.deepEqual(dialogs(), []);
-  game.resolve({ result: "closed", update: null, liveries: [] });
+  game.resolve({ result: "closed", update: null, liveries: [], tracks: [], chosen: [] });
   await settle();
   await tap(".gtile-mods");
   assert.equal(went.at(-1), "/mods.html");
 });
 
-test("cars are painted in sight, can be stopped, and what was left out is told after the game", async () => {
+test("cars are painted in sight, can be stopped, and what was left out is told", async () => {
   let game = Promise.withResolvers<unknown>();
   answers = { home_car: () => null, play: () => game.promise };
   await open("home", "?painting");
@@ -827,11 +834,53 @@ test("cars are painted in sight, can be stopped, and what was left out is told a
   await progress(1, 1);
   assert.deepEqual(dialogs(), [], "the game is on its way");
   const left = { mod_id: "a", name: HOSTILE, livery: "Blue", code: "E_LIVERY_OTHER_CAR", message: "x" };
-  game.resolve({ result: "closed", update: null, liveries: [left, { ...left, livery: null, code: "E_LIVERY" }, { ...left, livery: "Red", code: "E_LIVERY_IO" }] });
+  game.resolve({ result: "closed", update: null, liveries: [left, { ...left, livery: null, code: "E_LIVERY" }, { ...left, livery: "Red", code: "E_LIVERY_IO" }, { ...left, livery: "Late", code: "E_LIVERY_LATER" }, { ...left, livery: "Slow", code: "E_LIVERY_SLOW" }], tracks: [], chosen: [] });
   await settle();
   const said = document.querySelector("dialog.ask")!.textContent!;
-  assert.ok(said.includes(`${HOSTILE}: Blue`) && said.includes("another version of the car") && said.includes("could not be painted") && said.includes("not enough disk space"), said);
+  assert.ok(said.includes(`${HOSTILE}: Blue`) && said.includes("another version of the car") && said.includes("could not be painted") && said.includes("not enough disk space") && said.includes("Late. There was no time left") && said.includes("Slow. This car takes too long to paint on this PC. GT Beyond tries again tomorrow."), said);
   await press("accept");
+  assert.deepEqual(dialogs(), []);
+
+  // Tracks have their own words, in their own language, and a full disk its numbers.
+  game = Promise.withResolvers();
+  await start();
+  heard["play-preparing"]!({ payload: "tracks" });
+  await progress(0, 2);
+  assert.ok(words().includes("Preparing tracks (1 of 2)"), words());
+  await progress(2, 2);
+  const lost = { mod_id: "a", name: HOSTILE, id: "hill", track: { en: "Hill", fr: "Colline" }, code: "E_TRACK_ROAD", message: "x", room: null };
+  const full = { ...lost, id: "bay", track: null, code: "E_TRACK_ROOM", room: { need: 20_000_001, free: 19_999_999 } };
+  game.resolve({ result: "closed", update: null, liveries: [], tracks: [lost, full], chosen: [] });
+  await settle();
+  const told = document.querySelector("dialog.ask")!.textContent!;
+  assert.ok(told.includes(`${HOSTILE}: Hill. The game cannot use its road`) && told.includes(`${HOSTILE}: bay. Its files need 21 MB of disk space, and 19 MB are free`), told);
+  await press("accept");
+  assert.deepEqual(dialogs(), []);
+
+  // Before the game: a mod for a car of another mod without that one, one whose folder is gone, and two for other versions.
+  const mods = [
+    { mod_id: "b", name: HOSTILE, why: "needs", other: "Fox pack" },
+    { mod_id: "c", name: "Gone", why: "not_installed" },
+    { mod_id: "d", name: "Old", why: "older_api" },
+    { mod_id: "e", name: "New", why: "newer_api" },
+  ];
+  const played = called("play").length;
+  answers.play = ({ without }) => ((without as unknown[]).length ? game.promise : { result: "without", mods, update: null, liveries: [], tracks: [], chosen: [] });
+  await start();
+  const asked = document.querySelector("dialog.ask")!.textContent!;
+  for (const line of [`${HOSTILE} needs Fox pack, which is not on.`, "Gone is not installed.", "Old was made for an older", "New needs a newer"]) assert.ok(asked.includes(line), asked);
+  assert.ok(!document.querySelector("[data-ticker]")!.textContent!.includes("Starting"));
+  await goTo((b) => b.dataset.key === "hint.back");
+  await press("accept");
+  assert.deepEqual([dialogs(), called("play").length, focused().dataset.key], [[], played + 1, "home.play"], "back: no game");
+
+  game = Promise.withResolvers();
+  await start();
+  await goTo((b) => b.closest("dialog") !== null && b.dataset.key === "home.play");
+  await press("accept");
+  assert.deepEqual(called("play").at(-1), { withoutMods: false, without: mods, discs: { picked: {}, without: [], retry: [] } });
+  game.resolve({ result: "closed", update: null, liveries: [], tracks: [], chosen: [] });
+  await settle();
   assert.deepEqual(dialogs(), []);
 });
 
@@ -898,6 +947,14 @@ test("a refused upload says why, and a mod file says what it changes before it i
   assert.ok(described.textContent!.includes(why));
   assert.equal(refusal.getAttribute("aria-label"), "The mod could not be sent.");
   await tap('dialog [data-key="close"]');
+
+  // What keeps a large mod out is said in the player's words.
+  answers.workshop_publish = () => Promise.reject({ code: "E_LARGE_FIRST", message: "more than 256 MiB unpacked takes an account with an approved mod" });
+  await tap("[data-folder]");
+  await tap('[data-kind="here"]');
+  await tap('[data-key="workshop.send"]');
+  assert.ok(text("[data-status]").includes("takes an account with an approved mod: publish a smaller one first"), text("[data-status]"));
+  assert.equal(dialogs().length, 0);
 
   // An account without GitHub is told where to link one.
   const page = "https://gtbeyond.android-dev-network.win/account";
@@ -1009,7 +1066,7 @@ test("options fields are named; the graphics cards are looked for once; a second
   answers = {
     options_info: () => ({
       enhanced: true, hd_textures: "", language: "en", server: "", controls: [{ button: "cross", keys: [], pads: [] }],
-      music_volume: 100, menu_volume: 100, graphics_card: "", data: "/d", disc: "/d/disc", saves: "/d/saves", movable: true,
+      music_volume: 100, menu_volume: 100, graphics_card: "", data: "/d", disc: "/d/disc", saves: "/d/saves", converted: "/d/converted", converted_mb: 0, movable: true,
     }),
     home_car: () => ({ code: "a_1", name: "Honda NSX '91", maker: "Honda", drawn: true }),
     graphics_cards: () => cards.promise,
@@ -1091,7 +1148,7 @@ test("a newer GT Beyond is told once a start, waits for the game and is installe
   look.resolve(newer);
   await settle();
   assert.equal(document.querySelector("dialog"), null);
-  game.resolve({ result: "closed", update: null, liveries: [] });
+  game.resolve({ result: "closed", update: null, liveries: [], tracks: [], chosen: [] });
   await new Promise((resolve) => setTimeout(resolve, 600));
   let dialog = document.querySelector("dialog.ask")!;
   assert.equal(dialog.querySelector("h2")!.textContent, "GT Beyond 0.3.3 is ready");
@@ -1168,8 +1225,75 @@ test("an error names what it is about, and one in other words still says somethi
     t("en", "error.carId", { first: "It's A", second: "B", car: "x_1" }),
   );
   assert.equal(say("E_CAR_ID", "other words"), t("en", "error.carId", { first: "?", second: "?", car: "?" }));
+  assert.equal(
+    say("E_NO_ROOM", "'It's a harbour' needs 9.7 GB on this disk, and 9.6 GB are free"),
+    t("en", "error.room", { name: "It's a harbour", needs: "9.7", free: "9.6" }),
+  );
   assert.equal(say("E_API_INCOMPATIBLE", "other words"), t("en", "error.api", { needs: "?", has: "?" }));
   assert.equal(say("E_NEVER_HEARD_OF", "raw"), t("en", "error.other"));
   assert.equal(reason({ code: "E_NEVER_HEARD_OF", message: "raw" }), "raw");
   assert.equal(reason({ code: "E_CAR_ID", message: "raw" }), null);
+});
+
+test("play asks for a disc image, can do without it, and offers to try a failed conversion again", async () => {
+  Object.assign(document, { fonts: { ready: Promise.resolve() } });
+  Object.assign(globalThis, { setInterval: () => 0 });
+  const failed = { mod_id: "rings", name: "Rings", why: "convert", code: "E_CONVERT_FAILED", message: "no road on it" };
+  const unknown = {
+    mod_id: "other", name: "Other", why: "unknown_disc",
+    title: "Gran Turismo 3", region: "japan", version: "1.00", knows: ["Europe, 2.00"],
+  };
+  const absent = { mod_id: "rings", name: "Rings", why: "no_disc", game: "Gran Turismo 3" };
+  const ended = { update: null, liveries: [], tracks: [], chosen: [] };
+  type Args = { without: unknown[]; discs: { without: string[]; retry: unknown[] } };
+  answers = {
+    shell_info: () => ({ version: "1", lang: "en", art: [] }),
+    home_car: () => null,
+    play: (args) => {
+      const { discs } = args as unknown as Args;
+      if (!discs.without.length) return { result: "disc", game: "gtx", name: "Gran Turismo 3", mods: ["Rings"], space: 64, problem: "E_DISC_NOT_ISO", ...ended };
+      if (!discs.retry.length) return { result: "without", mods: [failed, unknown], ...ended };
+      return { result: "closed", ...ended, chosen: [absent] };
+    },
+  };
+  await open("home", "?disc");
+  await goTo((b) => b.dataset.key === "home.play");
+  await press("accept");
+  const question = document.querySelector("dialog.ask")!.textContent!;
+  assert.ok(question.includes("Rings needs your own image (.iso) of Gran Turismo 3.") && question.includes("A program of the mod reads the image") && question.includes("64 MB") && question.includes("Nothing is uploaded.") && question.includes("Turn it into an .iso first."), question);
+  await goTo((b) => b.dataset.key === "play.disc.without");
+  await press("accept");
+  const left = document.querySelector("dialog.ask")!.textContent!;
+  assert.ok(left.includes("Rings could not be converted. The mod says: no road on it"), left);
+  assert.ok(left.includes("This is Gran Turismo 3, Japan, 1.00. The mod knows: Europe, 2.00."), left);
+  await goTo((b) => b.dataset.key === "play.again");
+  await press("accept");
+  const last = called("play").at(-1) as unknown as Args;
+  assert.deepEqual([last.without, last.discs.without, last.discs.retry], [[], ["gtx"], [failed, unknown]]);
+  assert.ok(document.querySelector("[data-ticker]")!.textContent!.includes("no disc image of Gran Turismo 3 was picked"));
+});
+
+test("a mod's page names the mods it needs and leads to them", async () => {
+  const fox = remote({ id: "fox", name: "Fox cars", needs: [] });
+  const night = remote({ id: "night", name: "Night", needs: [{ id: "fox", name: SERVER_TEXT, author: "<b>kaz</b>" }, { id: "nowhere", name: null, author: null }] });
+  answers = {
+    // A list says nothing of it.
+    workshop_search: () => ({ mods: [remote({ id: "night" }), remote({ id: "fox" }), remote({ id: "old" })], page: 1, per_page: 20, total: 3 }),
+    workshop_mod: ({ id }) => ({ night, fox, old: remote({ id: "old" }) })[id as string],
+    workshop_icon: () => new ArrayBuffer(0),
+    workshop_account: () => null,
+  };
+  await open("workshop", "?needs");
+  await tap('[data-id="night"]');
+  const shown = () => document.querySelector("[data-page]")!.textContent!;
+  assert.ok(shown().includes(`Needs: ${SERVER_TEXT} by <b>kaz</b>`) && shown().includes("Needs: nowhere, which is not in the Workshop"), shown());
+  assert.equal(document.querySelectorAll("main img[onerror], main script, main b").length, 0);
+  await reachesAll(document.body);
+  await goTo((b) => b.dataset.key === "workshop.needs");
+  await press("accept");
+  assert.equal(text("[data-page] h2"), "Fox cars");
+  assert.ok(!shown().includes("Needs:"));
+  await press("back");
+  await tap('[data-id="old"]');
+  assert.ok(!shown().includes("Needs:"), "an older server says nothing");
 });

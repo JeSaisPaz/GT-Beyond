@@ -2,7 +2,7 @@
 // with its name in a balloon.
 
 export interface TileSpec {
-  /** Also names the picture, `/icons/<id>.svg`; Play's is a car from the disc. */
+  /** Also names the picture, `/icons/<id>.webp`; Play's is a car from the disc. */
   id: string;
 }
 
@@ -24,7 +24,7 @@ export function tile(spec: TileSpec, name: string): HTMLButtonElement {
   icon.alt = "";
   // The web view frames a picture without a source; Play's is shown when it is there.
   if (spec.id === "play") icon.hidden = true;
-  else icon.src = `/icons/${spec.id}.svg`;
+  else icon.src = `/icons/${spec.id}.webp`;
 
   button.setAttribute("aria-label", name);
   button.append(part("tray"), icon, part("balloon", name));

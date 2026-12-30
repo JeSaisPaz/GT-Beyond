@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use gtcore::settings::write_atomic;
-use gtcore::{CoreError, Manifest, Result, sha256_hex};
+use gtcore::{CoreError, Manifest, Result, sha256_file, sha256_hex};
 
 use workshop_client::source::E_CHECKSUM;
 use crate::state::E_INSTALL_IO;
@@ -63,7 +63,7 @@ fn contents(dir: &Path) -> Result<String> {
         if !meta.is_file() {
             return Err(CoreError::new(E_CHECKSUM, format!("not a file: {}", path.display())));
         }
-        Ok(sha256_hex(&fs::read(path).map_err(|e| io_err(path, e))?))
+        sha256_file(path).map_err(|e| io_err(path, e))
     })
 }
 

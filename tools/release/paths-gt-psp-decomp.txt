@@ -9,7 +9,9 @@ api
 assets/hdart
 config
 docs/gtcar-v1.md
+docs/gttrack-v1.md
 docs/modding.md
+docs/physics-numbers.md
 gtts
 mods/fixtures
 mods/samples
@@ -23,7 +25,11 @@ rust/carpaint
 rust/carread
 rust/carrender
 rust/gtcar
+rust/gttrack
+rust/trackmake
 rust/gtcore
+rust/sandbox
+rust/discbox
 rust/workshop-client
 rust/gtmod
 rust/gtts-vm

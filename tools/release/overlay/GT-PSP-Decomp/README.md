@@ -3,6 +3,8 @@
 A decompilation of Gran Turismo PSP (EU, UCES01245, version 2.00) into C, and the runtime that
 runs it as a native 64-bit program on Windows and Linux.
 
+**[Website](https://gtbeyond.android-dev-network.win) · [Discord](https://discord.gg/bjzzBpYZb8) · [Play it with GT Beyond](https://github.com/JeSaisPaz/GT-Beyond) · [Make mods with GT Beyond Studio](https://github.com/JeSaisPaz/GT-Beyond-Studio)**
+
 **To play, get [GT Beyond](https://github.com/JeSaisPaz/GT-Beyond)**, the launcher that builds the game
 from your disc. This repository is for people who want to read, change or mod the game.
 
@@ -16,14 +18,15 @@ Polyphony Digital. Gran Turismo and all car, maker and sponsor names and logos b
 | Folder | Content |
 | --- | --- |
 | `rewrite/` | the game's functions in C, one file per function, by address |
-| `runtime/` | the PSP services the game needs: graphics, sound, files, saves, mods; `runtime/native` is the program |
+| `runtime/` | the PSP services the game needs: graphics, sound, files, saves, mods, race tracks; `runtime/native` is the program |
 | `assets/hdart/`, `rust/hdart` | the menus, logos and gauges redrawn as SVG, and what draws them |
-| `gtts/`, `api/`, `mods/`, `rust/gtmod`, `rust/repo-server` | the scripting language of mods, sample mods, mod tools, the Workshop server |
+| `gtts/`, `api/`, `mods/`, `rust/gtmod`, `rust/repo-server` | the scripting language of mods, sample mods, physics, mod tools, the Workshop server |
 | `tools/`, `rust/r9`, `tests/` | build, verification and format tools |
 | `third_party/` | scripts that fetch and build SDL3, FFmpeg and lcs-recomp |
 
-To write mods, read [docs/modding.md](docs/modding.md). Before sending a change, read
-[CONTRIBUTING.md](CONTRIBUTING.md).
+To write mods, read [docs/modding.md](docs/modding.md). Race tracks are described in
+[docs/gttrack-v1.md](docs/gttrack-v1.md) and physics in [docs/physics-numbers.md](docs/physics-numbers.md).
+Before sending a change, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Many files in `rewrite/` started as Ghidra's decompiler output and were then corrected against the game's code;
 their headers say so. Ghidra's raw exports and the function registry (`decomp/`, `registry/`) are not published, so

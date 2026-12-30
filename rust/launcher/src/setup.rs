@@ -21,6 +21,8 @@ use crate::build::current_build;
 use sha2::{Digest, Sha256};
 
 pub const E_SETUP_SPACE: &str = "E_SETUP_SPACE";
+/// A mod does not fit on the disk.
+pub const E_NO_ROOM: &str = "E_NO_ROOM";
 pub const E_SETUP_ISO_MISSING: &str = "E_SETUP_ISO_MISSING";
 pub const E_SETUP_ISO_DAMAGED: &str = "E_SETUP_ISO_DAMAGED";
 pub const E_SETUP_IO: &str = "E_SETUP_IO";
@@ -104,6 +106,17 @@ impl SpaceProbe for DiskSpace {
     fn free(&self, dir: &Path) -> Result<u64> {
         fs4::available_space(dir).map_err(|e| io_error(dir, e))
     }
+}
+
+/// Refuses mod `name` before its `need` bytes are written, with how much it needs and how much is free.
+pub fn check_room(space: &dyn SpaceProbe, dir: &Path, name: &str, need: u64) -> Result<()> {
+    let free = space.free(dir)?;
+    if need <= free {
+        return Ok(());
+    }
+    // Rounded so that the two never look the same.
+    let (need, free) = (need.div_ceil(100_000_000) as f64 / 10.0, (free / 100_000_000) as f64 / 10.0);
+    Err(CoreError::new(E_NO_ROOM, format!("'{name}' needs {need:.1} GB on this disk, and {free:.1} GB are free")))
 }
 
 fn io_error(path: &Path, e: io::Error) -> CoreError {

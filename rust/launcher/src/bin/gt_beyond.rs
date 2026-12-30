@@ -20,6 +20,8 @@ fn main() {
             // For a blank window on Linux: WebKit draws on the processor, so it is slower.
             // SAFETY: nothing else runs yet, so no other thread reads the environment.
             Some("--safe-graphics") => unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") },
+            // Not for people: the painting of cars starts this program once more for each model of a stranger.
+            Some(carpaint::LAY_OUT) => std::process::exit(carpaint::lay_out_for_another()),
             // Removes what GT Beyond made on this computer, saves excepted. The Windows uninstaller calls it.
             Some("--uninstall") => uninstall(),
             // Developer: play today's gt_native, with the files of the checkout around it.
@@ -120,6 +122,8 @@ fn main() {
             ipc::shell::report,
             ipc::shell::hd_pack_page,
             ipc::shell::update_page,
+            ipc::shell::discord_page,
+            ipc::shell::website_page,
             ipc::shell::quit,
             ipc::self_update::update_look,
             ipc::self_update::update_install,
@@ -132,6 +136,7 @@ fn main() {
             ipc::options::reset_controls,
             ipc::options::capture_pad,
             ipc::options::open_folder,
+            ipc::options::delete_converted,
             ipc::options::move_target,
             ipc::options::move_data,
             ipc::cars::cars,

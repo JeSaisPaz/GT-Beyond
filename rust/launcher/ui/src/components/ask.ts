@@ -174,6 +174,7 @@ const PROBLEMS: Record<string, string> = {
   E_PATCH_CONFLICT: "error.clash",
   E_PATCH_OVERLAP: "error.clash",
   E_CAR_ID: "error.carId",
+  E_NO_ROOM: "error.room",
   E_ORDER_CYCLE: "error.order",
   E_API_INCOMPATIBLE: "error.api",
   E_PERMISSION_DENIED: "error.permission",
@@ -183,6 +184,7 @@ const PROBLEMS: Record<string, string> = {
   E_PLAY_SPAWN: "error.play",
   E_SIGN_IN: "error.signin",
   E_PUBLISH: "error.publish",
+  E_LARGE_FIRST: "error.large",
   E_GITHUB_NEEDED: "error.github",
   E_PROFILE_EXISTS: "error.exists",
 };
@@ -201,6 +203,11 @@ export function problem(lang: Lang, error: unknown): string {
     // "mods 'A' and 'B' both add the car 'x'; only one of the two can be on"
     const [, first, second, car] = /mods '(.+)' and '(.+)' both add the car '([^']+)'/.exec(message ?? "") ?? [];
     return t(lang, key, { first: first ?? "?", second: second ?? "?", car: car ?? "?" });
+  }
+  if (key === "error.room") {
+    // "'Harbour' needs 9.7 GB on this disk, and 9.6 GB are free"
+    const [, name, needs, free] = /^'(.+)' needs ([\d.]+) GB on this disk, and ([\d.]+) GB are free/.exec(message ?? "") ?? [];
+    return t(lang, key, { name: name ?? "?", needs: needs ?? "?", free: free ?? "?" });
   }
   // The message is the address of the account page.
   if (key === "error.github") return t(lang, key, { address: message ?? "" });

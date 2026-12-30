@@ -80,7 +80,18 @@ fn run(args: &[OsString]) -> Option<Result<(), CoreError>> {
 }
 
 fn main() -> ExitCode {
-    match run(&std::env::args_os().skip(1).collect::<Vec<_>>()) {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // Not for people: the launcher starts it locked in, first thing, before anything is opened.
+    let helper: Option<fn(&[String]) -> i32> = match args.first().and_then(|mode| mode.to_str()) {
+        Some(discbox::HELPER_MODE) => Some(discbox::helper_main),
+        Some(trackprep::HELPER_MODE) => Some(trackprep::helper_main),
+        _ => None,
+    };
+    if let Some(helper) = helper {
+        let rest: Vec<String> = args[1..].iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        return ExitCode::from(helper(&rest) as u8);
+    }
+    match run(&args) {
         Some(Ok(())) => ExitCode::SUCCESS,
         Some(Err(error)) => {
             eprintln!("{error}");

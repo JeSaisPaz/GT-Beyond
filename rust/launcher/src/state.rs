@@ -6,12 +6,13 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use carpaint::Layouts;
 use carpaint::made::prepare_launch;
 use gtcore::installer::{InstallReport, Installer};
 use gtcore::launch::{
-    BUILTIN_MODS, E_PROFILE_EXISTS, E_PROFILE_MOD_MISSING, GameFiles, LaunchPlan, LaunchPaths, Library,
-    ProfileConfig, ProfileStore, VANILLA_ID, build_launch_plan, load_library, save_dir_for, select,
-    valid_profile_id,
+    BUILTIN_MODS, E_PROFILE_EXISTS, E_PROFILE_MOD_MISSING, GameFiles, LaunchPlan, LaunchPaths, LeftOut, Library,
+    ProfileConfig, ProfileStore, VANILLA_ID, build_launch_plan, leave_out, load_library, save_dir_for, select,
+    valid_profile_id, WhyLeftOut,
 };
 use gtcore::recipe::Recipe;
 use gtcore::saves::{find_psp_saves, import_saves, recover_saves, reset_saves};
@@ -19,6 +20,7 @@ use gtcore::settings::Settings;
 use gtcore::job::Job;
 use gtcore::{CoreError, E_CAR_ID, E_DEP_MISSING, Manifest, Result, car_numbers};
 
+use crate::disc_images;
 use crate::lock::{DirLock, Held, lock_data_dir, lock_game, stay};
 use crate::integrity::{self, installed_sha};
 use crate::play::{PadCtl, PlayOutcome, WindowCtl, play};
@@ -550,6 +552,11 @@ impl LauncherState {
     /// permissions produce a pending prompt; undeclared unsafe imports are
     /// rejected before anything is copied.
     pub fn install_from_dir(&mut self, source: &Path) -> Result<InstallResult> {
+        self.install(source, false)
+    }
+
+    /// [`Self::install_from_dir`]; `ours`: the folder is a staging folder of the library, moved and not copied.
+    fn install(&mut self, source: &Path, ours: bool) -> Result<InstallResult> {
         let manifest = Manifest::load(source)?;
         manifest.check_api()?;
         Self::scan_undeclared_permissions(&manifest)?;
@@ -564,7 +571,11 @@ impl LauncherState {
         }
         let staging = self.paths.mods_dir.join(format!(".install-{}-{}", manifest.id, std::process::id()));
         let _ = fs::remove_dir_all(&staging);
-        Self::copy_tree(source, &staging)?;
+        if ours {
+            fs::rename(source, &staging).map_err(|e| CoreError::new(E_INSTALL_IO, format!("{}: {e}", staging.display())))?;
+        } else {
+            Self::copy_tree(source, &staging)?;
+        }
         // Before anything is replaced: the player's yes was for what is installed now.
         self.forget_grant(&manifest.id);
         self.save_grants()?;
@@ -695,10 +706,14 @@ impl LauncherState {
     /// Install a `.gtmod` package through safe extraction, then run the dev
     /// folder install path so permissions/undeclared-use checks apply.
     pub fn install_from_package(&mut self, package: &Path) -> Result<InstallResult> {
-        let staging = self.paths.state_dir.join(format!(".package-{}", std::process::id()));
+        let mods_dir = &self.paths.mods_dir;
+        fs::create_dir_all(mods_dir).map_err(|e| CoreError::new(E_INSTALL_IO, format!("{}: {e}", mods_dir.display())))?;
+        crate::update::check_room_for_file(package, mods_dir)?;
+        // By this name `Staging` clears it away after a launcher that was killed.
+        let staging = mods_dir.join(format!(".download-{}-package", std::process::id()));
         let _ = fs::remove_dir_all(&staging);
         gtcore::package::unpack_file(package, &staging)?;
-        let result = self.install_from_dir(&staging);
+        let result = self.install(&staging, true);
         let _ = fs::remove_dir_all(&staging);
         result
     }
@@ -822,10 +837,12 @@ impl LauncherState {
     }
 
     pub fn launch_plan(&mut self) -> Result<LaunchPlan> {
-        self.plan(true)
+        self.plan(true, &[])
     }
 
-    fn plan(&mut self, with_mods: bool) -> Result<LaunchPlan> {
+    /// `disc_left`: why the mods with a `[disc]` that have no converted files have none; without a reason here, no
+    /// image was picked.
+    fn plan(&mut self, with_mods: bool, disc_left: &[LeftOut]) -> Result<LaunchPlan> {
         // The game's own Options screen writes the file too.
         self.settings = Settings::load_or_default(&self.paths.state_dir.join("settings.json"), self.lock.is_some())?;
         let mut profile = self.active_profile_config()?;
@@ -837,7 +854,29 @@ impl LauncherState {
             profile.order.clear();
             profile.pins.clear();
         }
-        let manifests = select(&profile, &self.library)?;
+        let name = |id: &str| self.library.get(id, None).map_or_else(|| id.to_string(), |m| m.name.clone());
+        let gone = |id: &&String| self.library.get(id, profile.pins.get(*id).map(|pin| &*pin.version)).is_none();
+        let mut left_out: Vec<LeftOut> = profile.enabled.iter().filter(gone).map(|id| LeftOut { mod_id: id.clone(), name: name(id), why: WhyLeftOut::NotInstalled }).collect();
+        left_out.iter().for_each(|left| profile.disable(&left.mod_id));
+        let mut manifests = select(&profile, &self.library)?;
+        // Before the mods that need these are looked at.
+        manifests.retain_mut(|manifest| {
+            let Some(spec) = &manifest.disc else { return true };
+            let made = disc_images::ready(&self.paths.data_root, manifest);
+            manifest.converted = made.as_ref().map(|dir| dir.to_string_lossy().replace('\\', "/"));
+            if made.is_none() && manifest.check_api().is_ok() {
+                let told = disc_left.iter().find(|left| left.mod_id == manifest.id).cloned();
+                left_out.push(told.unwrap_or_else(|| LeftOut {
+                    mod_id: manifest.id.clone(),
+                    name: manifest.name.clone(),
+                    why: WhyLeftOut::NoDisc { game: spec.name.clone() },
+                }));
+                return false;
+            }
+            true
+        });
+        left_out.extend(leave_out(&mut manifests, name));
+        left_out.iter().for_each(|left| profile.disable(&left.mod_id));
         for manifest in &manifests {
             if !self.require_permission(manifest) {
                 return Err(CoreError::new(
@@ -859,7 +898,9 @@ impl LauncherState {
         }
         let paths = self.launch_paths()?;
         let mut plan = build_launch_plan(&profile, &manifests, &self.settings, &paths)?;
-        if !with_mods && modded_save {
+        plan.left_out = left_out;
+        // None of its mods may be left.
+        if modded_save {
             let save = save_dir_for(&profile.id, &paths.data_root, &paths.standard_memstick, true)?;
             plan.set_save_dir(&save)?;
         }
@@ -938,8 +979,13 @@ impl LauncherState {
         let preset = self.active_profile.clone();
         loop {
             let plan = self.prepare_play()?;
-            for left_out in prepare_launch(&plan, &self.paths.data_root, &Job::default())? {
-                eprintln!("gtlauncher: {} {}: {}", left_out.name, left_out.livery.unwrap_or_default(), left_out.message);
+            plan.left_out.iter().for_each(|left| eprintln!("gtlauncher: left out: {left}"));
+            for problem in prepare_launch(&plan, &self.paths.data_root, &Layouts::by_this_program(), &Job::default())? {
+                eprintln!("gtlauncher: {} {}: {}", problem.name, problem.livery.unwrap_or_default(), problem.message);
+            }
+            let helper = crate::build::bundled_builder().unwrap_or_default();
+            for problem in trackprep::prepare_launch(&plan, &self.paths.data_root, &helper, &Job::default())? {
+                eprintln!("gtlauncher: {} {}: {}", problem.name, problem.id, problem.message);
             }
             let outcome = play(&plan, pads, window)?;
             self.after_play(&preset);
@@ -951,12 +997,40 @@ impl LauncherState {
 
     /// The plan of a game about to start.
     pub fn prepare_play(&mut self) -> Result<LaunchPlan> {
-        self.prepare(true)
+        self.prepare(true, &[])
     }
 
     /// The same for `preset`, whichever is chosen now: a game that starts again plays the one it had.
     pub fn prepare_play_of(&mut self, preset: &str) -> Result<LaunchPlan> {
-        self.as_preset(preset, |state| state.prepare(true))
+        self.as_preset(preset, |state| state.prepare(true, &[]))
+    }
+
+    /// [`Self::prepare_play_of`] after [`disc_images::prepare`], whose reasons are `disc_left`.
+    pub fn prepare_play_after_discs(&mut self, preset: &str, disc_left: &[LeftOut]) -> Result<LaunchPlan> {
+        self.as_preset(preset, |state| state.prepare(true, disc_left))
+    }
+
+    /// The mods of `preset` that make content from a disc and would be in the game, and prunes what was converted
+    /// for mods that are gone.
+    pub fn disc_mods(&mut self, preset: &str) -> Result<Vec<Manifest>> {
+        if self.lock.is_some() {
+            let installed = self.library.mods.keys().map(String::as_str).collect();
+            disc_images::prune(&self.paths.data_root, &installed);
+        }
+        self.as_preset(preset, |state| {
+            let mut profile = state.active_profile_config()?;
+            let gone: Vec<String> = profile
+                .enabled
+                .iter()
+                .filter(|id| state.library.get(id, profile.pins.get(*id).map(|pin| &*pin.version)).is_none())
+                .cloned()
+                .collect();
+            gone.iter().for_each(|id| profile.disable(id));
+            let mut manifests = select(&profile, &state.library)?;
+            leave_out(&mut manifests, str::to_string);
+            manifests.retain(|manifest| manifest.disc.is_some());
+            Ok(manifests)
+        })
     }
 
     /// Runs `work` with `preset` as the active one; the player's choice stays.
@@ -970,10 +1044,10 @@ impl LauncherState {
     /// The active preset with its mods left out and its save kept: after a crash, to tell the
     /// game from a mod.
     pub fn prepare_play_without_mods(&mut self) -> Result<LaunchPlan> {
-        self.prepare(false)
+        self.prepare(false, &[])
     }
 
-    fn prepare(&mut self, with_mods: bool) -> Result<LaunchPlan> {
+    fn prepare(&mut self, with_mods: bool, disc_left: &[LeftOut]) -> Result<LaunchPlan> {
         // The game runs in a folder of its own, so every path it gets must be absolute.
         let absolute = |path: &mut PathBuf| {
             *path = std::path::absolute(&path)
@@ -989,7 +1063,7 @@ impl LauncherState {
         if self.lock.is_some() {
             self.take_switches();
         }
-        self.plan(with_mods)
+        self.plan(with_mods, disc_left)
     }
 
     /// Read back the settings and the mods of `played`, which the player may have changed in the game.

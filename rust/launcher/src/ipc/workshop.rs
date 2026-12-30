@@ -287,6 +287,7 @@ mod tests {
             permissions: Vec::new(),
             areas: None,
             source: None,
+            needs: None,
         }
     }
 

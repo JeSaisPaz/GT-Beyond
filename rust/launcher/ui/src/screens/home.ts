@@ -3,7 +3,8 @@
 // other pictures are ours.
 
 import { hints } from "../components/hints.js";
-import { ask, askPermission, askWider, busy, offerUpdate, problem } from "../components/ask.js";
+import { ask, askPermission, askWider, busy, offerUpdate, problem, type Choice } from "../components/ask.js";
+import { pickFile } from "../components/files.js";
 import { confirmQuit } from "../components/quit.js";
 import { updateNews } from "../components/news.js";
 import { offerNewer } from "../components/newer.js";
@@ -17,15 +18,21 @@ import {
   homeMusic,
   onCarDrawn,
   onPad,
+  onPreparing,
   onProgress,
   openLog,
   play,
   shellInfo,
   workshopUpdate,
   type CoreError,
+  type LeftOut,
   type LiveryProblem,
+  type TrackProblem,
   type UpdateReport,
   type Widening,
+  onDiscProgress,
+  type DiscAnswers,
+  type DiscQuestion,
 } from "../ipc.js";
 import { pushScope, startNav } from "../nav.js";
 
@@ -157,18 +164,20 @@ function askWithoutGraphics(): Promise<AfterCrash | null> {
   ]);
 }
 
-/** Shows how many cars are painted while they are, with a button to stop. The answer takes it away. */
+/** Shows how many cars are painted or tracks made while they are, with a button to stop. The answer takes it away. */
 async function showPainting(): Promise<() => void> {
   let done: (() => void) | undefined;
   const words = document.createElement("p");
   words.setAttribute("role", "status");
+  let key = "play.painting";
+  const deaf = await onPreparing((what) => (key = what === "tracks" ? "play.making" : "play.painting"));
   const unlisten = await onProgress((now) => {
     if (now.done >= now.total) {
       done?.();
       done = undefined; // a game that starts again may paint again
       return;
     }
-    words.textContent = t(lang, "play.painting", { now: String(now.done + 1), all: String(now.total) });
+    words.textContent = t(lang, key, { now: String(now.done + 1), all: String(now.total) });
     if (done) return;
     const { promise, resolve } = Promise.withResolvers<void>();
     done = resolve;
@@ -176,7 +185,97 @@ async function showPainting(): Promise<() => void> {
   });
   return () => {
     unlisten();
+    deaf();
     done?.();
+  };
+}
+
+/** One line that names a mod left out and why. */
+function leftLine(left: LeftOut): string {
+  const name = left.name;
+  if (left.why === "needs") return t(lang, "play.mod.needs", { name, other: left.other });
+  if (left.why === "no_disc") return t(lang, "play.mod.no_disc", { name, game: left.game });
+  if (left.why === "disk_full") return t(lang, "play.mod.disk_full", { name, need: String(left.need), free: String(left.free) });
+  if (left.why === "unknown_disc") {
+    const region = left.region ? t(lang, `play.disc.region.${left.region}`) : "";
+    const found = [left.title, region, left.version].filter(Boolean).join(", ");
+    return t(lang, "play.mod.unknown_disc", { name, found, known: left.knows.join("; ") });
+  }
+  if (left.why === "convert") {
+    // The converter's own words, or what happened to it.
+    const why =
+      left.code === "E_CONVERT_FAILED"
+        ? t(lang, "play.convert.says", { message: left.message })
+        : left.code === "E_CONVERT_OUTPUT"
+          ? left.message
+          : t(lang, CONVERT_REASONS[left.code] ?? "play.convert.fault");
+    return t(lang, "play.mod.convert", { name, why });
+  }
+  return t(lang, `play.mod.${left.why}`, { name });
+}
+
+const CONVERT_REASONS: Record<string, string> = {
+  E_CONVERT_TIMEOUT: "play.convert.timeout",
+  E_CONVERT_MEMORY: "play.convert.memory",
+  E_CONVERT_SPACE: "play.convert.space",
+  E_CONVERT_ABI: "play.convert.abi",
+  E_CONVERT_IO: "play.convert.io",
+  E_CONVERT_DISC: "play.convert.disc",
+};
+
+/** Says before the game which mods will not be in it, and why. */
+function askWithout(mods: LeftOut[]): Promise<"play" | "again" | null> {
+  const choices: Choice<"play" | "again" | null>[] = [{ value: "play", key: "home.play" }];
+  if (mods.some(again)) choices.push({ value: "again", key: "play.again" });
+  choices.push({ value: null, key: "hint.back" });
+  return ask<"play" | "again" | null>(lang, t(lang, "play.mods"), mods.map(leftLine), choices);
+}
+
+/** Whether "Try again" can change what left this mod out. */
+const again = (left: LeftOut): boolean => left.why === "unknown_disc" || left.why === "convert" || left.why === "disk_full";
+
+/** Asks for the image of a disc: the answers to give `play`, or null when the player goes back. */
+async function askDisc(question: DiscQuestion, discs: DiscAnswers): Promise<DiscAnswers | null> {
+  const lines = [
+    t(lang, "play.disc.needs", { mods: question.mods.join(", "), game: question.name, space: String(question.space) }),
+  ];
+  if (question.problem) lines.push(t(lang, question.problem === "E_DISC_GONE" ? "play.disc.gone" : question.problem === "E_DISC_NOT_GAME" ? "play.disc.notGame" : "play.disc.notIso"));
+  const chosen = await ask<"pick" | "without">(lang, t(lang, "play.disc.title"), lines, [
+    { value: "pick", key: "play.disc.choose" },
+    { value: "without", key: "play.disc.without" },
+  ]);
+  if (chosen === null) return null;
+  if (chosen === "without") return { ...discs, without: [...discs.without, question.game] };
+  const picked = await pickFile({ lang, title: "play.disc.pick", start: "" });
+  if (!picked) return askDisc(question, discs);
+  return { ...discs, picked: { ...discs.picked, [question.game]: picked.path } };
+}
+
+/** Shows how far a conversion is, with Cancel, until the returned function is called. */
+async function showConverting(): Promise<() => void> {
+  let done: (() => void) | undefined;
+  const words = document.createElement("p");
+  words.setAttribute("role", "status");
+  const bar = document.createElement("progress");
+  bar.max = 1;
+  const stop = () => {
+    done?.();
+    done = undefined;
+  };
+  const unlisten = await onDiscProgress((now) => {
+    words.textContent = t(lang, "play.converting", { name: now.name });
+    bar.value = now.total ? now.done / now.total : 0;
+    if (done) return;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    done = resolve;
+    void busy(lang, promise, [words, bar]);
+  });
+  // Cars are painted after all is converted.
+  const painting = await onProgress(stop);
+  return () => {
+    unlisten();
+    painting();
+    stop();
   };
 }
 
@@ -184,10 +283,24 @@ async function showPainting(): Promise<() => void> {
 async function tellLiveries(left: LiveryProblem[]): Promise<void> {
   const why = (code: string): string => {
     if (code === "E_LIVERY_IO") return t(lang, "play.livery.disk");
+    if (code === "E_LIVERY_LATER") return t(lang, "play.livery.later");
+    if (code === "E_LIVERY_SLOW") return t(lang, "play.livery.slow");
     return t(lang, code === "E_LIVERY_OTHER_CAR" || code === "E_PSP_NO_CAR" ? "play.livery.car" : "play.livery.broken");
   };
   const lines = left.map((p) => t(lang, "play.livery", { livery: p.livery ? `${p.name}: ${p.livery}` : p.name, why: why(p.code) }));
   await ask(lang, t(lang, "play.liveries"), [...new Set(lines)], [{ value: true, key: "close" }]);
+}
+
+/** The same for tracks. */
+async function tellTracks(left: TrackProblem[]): Promise<void> {
+  const why = ({ code, room }: TrackProblem): string => {
+    // Rounded so that the two never look the same.
+    if (room) return t(lang, "play.track.room", { needs: String(Math.ceil(room.need / 1e6)), free: String(Math.floor(room.free / 1e6)) });
+    const known: Record<string, string> = { E_TRACK_FILE: "play.track.file", E_TRACK_ROAD: "play.track.road", E_TRACK_TIME: "play.track.time" };
+    return t(lang, known[code] ?? "play.track.io");
+  };
+  const lines = left.map((p) => t(lang, "play.livery", { livery: `${p.name}: ${p.track?.[lang] ?? p.track?.en ?? p.id}`, why: why(p) }));
+  await ask(lang, t(lang, "play.tracks"), lines, [{ value: true, key: "close" }]);
 }
 
 /** Whether a game is being started: the other tiles, the car and Quit wait for it. */
@@ -195,7 +308,13 @@ const held = (): boolean => find("[data-tiles]").getAttribute("aria-busy") === "
 const hold = (on: boolean): void => find("[data-tiles]").setAttribute("aria-busy", String(on));
 
 /** The window hides while the game runs; a game that did not end well is told about. */
-async function playGame(button: HTMLButtonElement, ticker: Ticker, withoutMods = false): Promise<void> {
+async function playGame(
+  button: HTMLButtonElement,
+  ticker: Ticker,
+  withoutMods = false,
+  without: LeftOut[] = [],
+  discs: DiscAnswers = { picked: {}, without: [], retry: [] },
+): Promise<void> {
   // A second press before the window is gone must not start a second game, and the screen stays until
   // the game has answered: what it says is told here.
   button.disabled = true;
@@ -208,21 +327,39 @@ async function playGame(button: HTMLButtonElement, ticker: Ticker, withoutMods =
     if (!document.querySelector(".gtile-play .portrait")) void homeCar().catch(() => null);
   };
   ticker.say(t(lang, "play.starting"));
+  const converted = await showConverting();
   const painted = await showPainting();
   try {
-    const outcome = await play(withoutMods).finally(painted);
+    const outcome = await play(withoutMods, without, discs).finally(() => {
+      converted();
+      painted();
+    });
+    // Tried once: a second start of the same game must not forget again.
+    const answers = { ...discs, retry: [] };
     back();
+    // No game is starting until he says so.
+    if (outcome.result === "without" || outcome.result === "disc") ticker.say("");
     const next =
       outcome.result === "crashed" ? await askAfterCrash(outcome) : outcome.result === "no_graphics" ? await askWithoutGraphics() : null;
     // A system without an editor for it: at least say why nothing opened.
     if (next === "log") await openLog().catch((error: CoreError) => ticker.say(problem(lang, error)));
     if (outcome.update) await tell(outcome.update, ticker);
     if (outcome.liveries.length) await tellLiveries(outcome.liveries);
-    if (next === "again" || next === "plain") await playGame(button, ticker, next === "plain" || withoutMods);
+    if (outcome.tracks.length) await tellTracks(outcome.tracks);
+    if (outcome.chosen.length) ticker.say(outcome.chosen.map(leftLine).join(" "));
+    if (outcome.result === "disc") {
+      const told = await askDisc(outcome, answers);
+      if (told) await playGame(button, ticker, withoutMods, without, told);
+    } else if (outcome.result === "without") {
+      const chosen = await askWithout(outcome.mods);
+      if (chosen === "play") await playGame(button, ticker, withoutMods, outcome.mods, answers);
+      // What was tried is forgotten, and an image picked for it with it.
+      else if (chosen === "again") await playGame(button, ticker, withoutMods, [], { picked: {}, without: discs.without, retry: outcome.mods.filter(again) });
+    } else if (next === "again" || next === "plain") await playGame(button, ticker, next === "plain" || withoutMods);
   } catch (error) {
     back();
     const { code } = error as CoreError;
-    // The player stopped the painting.
+    // The player stopped the preparing.
     if (code === "E_CANCELLED") return ticker.say("");
     if (MOD_PROBLEMS.includes(code)) return location.replace("/mods.html");
     if (await offerUpdate(lang, error)) return;

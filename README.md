@@ -19,7 +19,9 @@ Polyphony Digital. Gran Turismo and all car, maker and sponsor names and logos b
   replays. Saves of a PSP or PPSSPP can be imported.
 - **Two looks.** Enhanced, what you start with, draws on your graphics card: higher resolution, more than 60
   pictures a second, anti-aliasing, sharper textures, less haze ("Clear air"). Original draws every pixel as
-  the PSP did; a PC without a suitable graphics driver shows it and says so.
+  the PSP did; a PC without a suitable graphics driver shows it and says so. Car lighting, in Options on both
+  pages, keeps the game's own cars Original as on the PSP or lights them Modern with sun, sky, clear coat and
+  real glass.
 - **HD art:** menus, logos, gauges and text redrawn as vector drawings, as sharp as your screen.
 - **HD textures:** use your own copy of the texture pack by Hanz0. It is not included.
 - **Controls:** keyboard, Xbox and PlayStation controllers with analogue pedals on R2 and L2, mouse in
@@ -27,10 +29,27 @@ Polyphony Digital. Gran Turismo and all car, maker and sponsor names and logos b
 - **More pages in the main menu:** a music player with the game's tracks and your own files, a photo mode for
   races, replays and the cars of your garage, a benchmark that also finds the best settings for your PC, and the
   list of your mods with their switches.
-- **Mods:** the Workshop installs mods other players made. A preset keeps a set of mods with its own
-  save, and a share code gives it to a friend.
+- **Race tracks from mods:** build the road in Blender and finish the track in GT Beyond Studio: road, walls,
+  start line, racing line, cameras, lamps and times of day. A mod's track stands where a track is picked and in
+  its races and championships, with opponents, records, replays, reverse, dirt and snow, A to B, and day, dusk
+  and night; "Track detail" (Full or Lower) is in Options. It needs the look Enhanced. See
+  [docs/gttrack-v1.md](https://github.com/JeSaisPaz/GT-PSP-Decomp/blob/main/docs/gttrack-v1.md).
+- **Disc images for mods' converters:** a mod may read a disc image you own to convert its content on your
+  PC. The launcher asks after Play and before the game starts, once per game; the converter runs in a box with
+  no network, sees only the image, and the files it makes are never packed or uploaded; Options lists them and
+  lets you delete them. Only `.iso` is read.
+- **Physics for mods:** a mod reads what a car does (`telemetry`), changes tyres, suspension and differentials
+  in car setup, takes finer steps and may give its own tyre formula. The sample mods `telemetry-overlay` and
+  `tyre-lab` show it. Read [docs/modding.md](https://github.com/JeSaisPaz/GT-PSP-Decomp/blob/main/docs/modding.md)
+  and [docs/physics-numbers.md](https://github.com/JeSaisPaz/GT-PSP-Decomp/blob/main/docs/physics-numbers.md).
+  Raw hooks do nothing.
+- **Mods and the Workshop:** the Workshop installs mods other players made. A preset keeps a set of mods with
+  its own save, and a share code gives it to a friend. A mod with a track may be up to 5 GB, an upload resumes
+  where it stopped, and a mod's page names the mods it needs. Liveries paint the cars of installed mods, and a
+  new car may be like a car of another mod. GTTS 1.8.0 is the library of mods with tracks.
 - **Learn GTTS:** short lessons in the scripting language mods are written in, tested in your game.
-- The launcher speaks English, Spanish, French and Chinese. Any car of the game can stand on its home screen.
+- The launcher speaks English, Spanish, French and Chinese. Any car of the game can stand on its home screen;
+  the launcher's screens have 3D pictures, and links to our Discord and website.
 
 ## Known problems
 
@@ -38,7 +57,15 @@ Polyphony Digital. Gran Turismo and all car, maker and sponsor names and logos b
   container and Debian under Windows). Tested: Windows with an NVIDIA and a built-in AMD card.
 - Playing together (Ad hoc) is not there yet; the game says so.
 - Not every one of the over 800 cars, and not every challenge, has been played to the end.
-- Photos, car paint and tracks stay as on the PSP without an HD texture pack.
+- The game's own tracks stay as on the PSP without an HD texture pack. Mod tracks use our own renderer, need
+  the look Enhanced, and are not in the exact PSP look.
+- Track authoring is new. Its tutorial with clips comes just after this release.
+- A GTX 1060 was not tested: 9 to 13 ms a picture at 1080p (99 of 100) is an estimate. 99 of 100 under 5 ms was
+  measured on an RTX 2070 SUPER.
+- Disc images are read as `.iso` only. A disc version a converter does not know is refused with a sentence. A
+  race with changed physics counts for no record, no ghost and no ranking. Raw hooks do nothing.
+- Only an account with an approved mod may send more than 256 MB (a track mod up to 5 GB). All mods together may
+  take 40 GB; an account with an approved mod has 10 GB.
 - A mod that breaks the game's own data can still end the game. "Play without mods" starts it again.
 - The programs are not signed, so Windows warns at the first start.
 
@@ -56,6 +83,8 @@ release.
 | Memory | 4 GB | 8 GB |
 | Free disk space | 4 GB | 4 GB, on an SSD |
 | 64-bit system | Windows 10, or Linux as new as Ubuntu 22.04 | Windows 11, or Linux as new as Ubuntu 22.04 |
+
+A track mod may take up to 5 GB.
 
 Measured in a race with 0.6.0: the graphics built into a Ryzen 7 7800X3D reach full speed in 720p and about 65 % in
 1080p, an RTX 2070 SUPER reaches full speed in 4K with room to spare. The game used less than 1 GB of memory. The other
@@ -83,6 +112,9 @@ until you choose "Update now". The setting `GT_BEYOND_NO_UPDATE=1` in the enviro
 3. It builds the game from that data, once. This takes a few minutes, on an older processor much
    longer. The computer stays usable, and closing the window is safe: the next start continues.
 4. You can import a PSP or PPSSPP save.
+5. If a mod needs a disc image, the launcher asks for it after Play and before the game starts, once per game.
+   Without an image, or if you cancel, the game starts without that mod and says so; it asks again next time.
+   The place of the image you chose is remembered.
 
 ## Where your data is
 
@@ -90,8 +122,9 @@ until you choose "Update now". The setting `GT_BEYOND_NO_UPDATE=1` in the enviro
 - Linux: `~/.local/share/GT Beyond`
 
 The folder can be changed on the first screen, or with the `GT_BEYOND_HOME` environment variable.
-It holds the copied disc data, the built game, your mods, presets and saves. Deleting it removes
-all of them.
+It holds the copied disc data, the built game, your mods, presets and saves, and the files made from your disc
+images (`converted/<mod>/<key>/`; Options lists them and can delete them) and the prepared tracks (`tracks/`,
+kept 30 days after last use). Deleting it removes all of them.
 
 ## Removing GT Beyond
 

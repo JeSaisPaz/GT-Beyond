@@ -184,6 +184,14 @@ function turn(by: number): void {
   if (tab === "browse" && !open && page >= 1 && page <= Math.ceil(found.total / found.per_page)) void browse(page);
 }
 
+/** A line for each mod that this one needs, which leads to it. */
+function needs(mod: RemoteCard): HTMLElement[] {
+  return (mod.needs ?? []).map(({ id, name, author }) => {
+    if (!name) return element("p", "", t(lang, "workshop.needs.gone", { id }));
+    return button("workshop.needs", () => void showMod(id), t(lang, "workshop.needs", { name, author: author ?? "" }));
+  });
+}
+
 function drawMod(mod: RemoteCard): void {
   const text = element("div", "modpage-text");
   const version = mod.installed && mod.installed !== mod.latest_version ? "workshop.version.have" : "workshop.version";
@@ -194,6 +202,7 @@ function drawMod(mod: RemoteCard): void {
     element("p", "", mod.summary),
   );
   if (mod.source) text.append(element("p", "", t(lang, "workshop.source", { source: mod.source })));
+  text.append(...needs(mod));
   const areas = areaWords(lang, mod.areas);
   // One paragraph: a small window shows only a few lines here.
   if (areas.length) text.append(element("p", "", `${t(lang, "area.title")} ${areas.join(" · ")}`));

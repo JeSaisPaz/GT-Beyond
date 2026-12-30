@@ -64,7 +64,7 @@ def main():
         files[f"gen/{name}"] = args.gen / name
     units = [(["gen/gt_native_fn_table.S"], "plain"), (["gen/gt_native_traps.c"], "plain"),
              (["gen/gt_native_shims.c"], "native"), (["runtime/native/game_image_glue.c"], "glue")]
-    for name in ("game_image_glue.c", "race_hooks.c"):  # the first includes the second
+    for name in ("game_image_glue.c", "race_hooks.c", "record_hooks.c"):  # the first includes the other two
         files[f"runtime/native/{name}"] = root / "runtime/native" / name
     # The import stubs' files are replaced by the generated shims.
     stubs = {int(i["stub_va"], 16) for i in json.loads((root / "tools/native/imports.json").read_text())["imports"]}

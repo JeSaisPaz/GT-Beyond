@@ -93,6 +93,10 @@ export const cancelJob = (): Promise<void> => window.__TAURI__.core.invoke("canc
 export const onProgress = (handler: (progress: Progress) => void): Promise<() => void> =>
   window.__TAURI__.event.listen<Progress>("job-progress", (event) => handler(event.payload));
 
+/** What the progress that follows is about while a game is being started. */
+export const onPreparing = (handler: (what: "cars" | "tracks") => void): Promise<() => void> =>
+  window.__TAURI__.event.listen<"cars" | "tracks">("play-preparing", (event) => handler(event.payload));
+
 /** A car of the show: its picture's art key, and what the disc says about it. */
 export interface Slide {
   key: string;
@@ -171,8 +175,43 @@ export interface Widening {
   unsigned?: boolean;
 }
 
-/** How a run of the game ended. */
+/** A mod of the preset that will not be in the game. */
+export type LeftOut = { mod_id: string; name: string } & (
+  | { why: "not_installed" | "newer_api" | "older_api" }
+  | { why: "needs"; other: string }
+  | { why: "no_disc"; game: string }
+  | { why: "unknown_disc"; title: string; region: string; version: string; knows: string[] }
+  | { why: "convert"; code: string; message: string }
+  | { why: "disk_full"; need: number; free: number }
+  | { why: "convert_cancelled" }
+);
+
+/** A mod needs the image of a disc: the game starts after the player has answered. */
+export interface DiscQuestion {
+  game: string;
+  /** The disc's game as the mod names it. */
+  name: string;
+  mods: string[];
+  /** Megabytes the conversions may write. */
+  space: number;
+  /** Why the image named before would not do: an `E_DISC_*` code. */
+  problem: string | null;
+}
+
+/** What the player has answered since he pressed Play. */
+export interface DiscAnswers {
+  /** The image he picked for a game. */
+  picked: Record<string, string>;
+  /** Games he plays without. */
+  without: string[];
+  /** Mods that are to be tried again. */
+  retry: LeftOut[];
+}
+
+/** How a run of the game ended; with `without` it has not begun: `play` waits to be told that the player knows these mods. */
 export type GameEnd =
+  | { result: "without"; mods: LeftOut[] }
+  | ({ result: "disc" } & DiscQuestion)
   | { result: "closed" }
   | { result: "no_graphics"; log: string }
   | { result: "crashed"; status: string; message: string | null; log: string; mods: string[] };
@@ -187,17 +226,36 @@ export interface LiveryProblem {
   message: string;
 }
 
+/** A track that was not in the game; `track` has its names by language, and is null when its file cannot be read. */
+export interface TrackProblem {
+  mod_id: string;
+  name: string;
+  id: string;
+  track: Record<string, string> | null;
+  code: string;
+  message: string;
+  /** Bytes on the disk, when there was no room. */
+  room: { need: number; free: number } | null;
+}
+
 export type PlayOutcome = GameEnd & {
   update: UpdateReport | null;
   liveries: LiveryProblem[];
+  tracks: TrackProblem[];
+  /** Mods not in the game because the player chose so just now. */
+  chosen: LeftOut[];
 };
 
+export const onDiscProgress = (handler: (progress: Progress & { name: string }) => void): Promise<() => void> =>
+  window.__TAURI__.event.listen<Progress & { name: string }>("disc-progress", (event) => handler(event.payload));
+
 /**
- * Start the game; resolves once it has ended and the window is back. Before that it paints the cars of mods' liveries:
- * `onProgress` tells how many, `cancelJob` stops it.
+ * Start the game; resolves once it has ended and the window is back. Before that it converts what mods need from a
+ * disc image (`onDiscProgress` tells how far, `cancelJob` leaves the mod out), paints the cars of mods' liveries and makes
+ * the game's files of mods' tracks: `onPreparing` tells which, `onProgress` how many, `cancelJob` stops it.
  */
-export const play = (withoutMods = false): Promise<PlayOutcome> =>
-  window.__TAURI__.core.invoke("play", { withoutMods });
+export const play = (withoutMods = false, without: LeftOut[] = [], discs: DiscAnswers = { picked: {}, without: [], retry: [] }): Promise<PlayOutcome> =>
+  window.__TAURI__.core.invoke("play", { withoutMods, without, discs });
 
 export const openLog = (): Promise<void> => window.__TAURI__.core.invoke("open_log");
 
@@ -224,6 +282,8 @@ export const updateLook = (): Promise<Newer | null> => window.__TAURI__.core.inv
 export const updateInstall = (): Promise<void> => window.__TAURI__.core.invoke("update_install");
 
 export const hdPackPage = (): Promise<void> => window.__TAURI__.core.invoke("hd_pack_page");
+export const discordPage = (): Promise<void> => window.__TAURI__.core.invoke("discord_page");
+export const websitePage = (): Promise<void> => window.__TAURI__.core.invoke("website_page");
 
 export const onNav = (handler: (nav: NavEvent) => void): Promise<() => void> =>
   window.__TAURI__.event.listen<NavEvent>("nav", (event) => handler(event.payload));
@@ -246,6 +306,12 @@ export interface Binding {
 
 export type ScreenMode = "windowed" | "borderless" | "fullscreen";
 
+/** How much of a mod's race track is drawn. */
+export type TrackDetail = "full" | "lower";
+
+/** The light on the game's own cars; those of mods always have "modern". */
+export type CarLighting = "original" | "modern";
+
 /** What the Options page shows: settings.json, controls.ini and the folders. */
 export interface Options {
   enhanced: boolean;
@@ -260,6 +326,8 @@ export interface Options {
   colour_grade: number;
   bloom: number;
   vignette: number;
+  track_detail: TrackDetail;
+  car_lighting: CarLighting;
   /** Part of the name of the card to draw on, "" for the fastest. */
   graphics_card: string;
   pad_deadzone: number;
@@ -275,6 +343,9 @@ export interface Options {
   data: string;
   disc: string;
   saves: string;
+  converted: string;
+  /** Megabytes of files converted from disc images. */
+  converted_mb: number;
   /** The mod server, "" for none. */
   server: string;
   /** The launcher's own sound, in per cent. */
@@ -295,11 +366,13 @@ export type Change =
   | { setting: "pad_deadzone" | "steer_sensitivity" | "pedal_full_at"; value: number }
   | { setting: "graphics_card" | "hd_textures"; value: string }
   | { setting: "hd_art"; value: boolean }
+  | { setting: "track_detail"; value: TrackDetail }
+  | { setting: "car_lighting"; value: CarLighting }
   | { setting: "language"; value: Lang };
 
 export type Bound = { result: "set"; lost: string[] } | { result: "fixed" } | { result: "unknown" };
 
-export type Folder = "data" | "disc" | "saves";
+export type Folder = "data" | "disc" | "saves" | "converted";
 
 export const optionsInfo = (): Promise<Options> => window.__TAURI__.core.invoke("options_info");
 
@@ -321,6 +394,8 @@ export const capturePad = (on: boolean): Promise<void> => window.__TAURI__.core.
 
 export const onPadButton = (handler: (source: string) => void): Promise<() => void> =>
   window.__TAURI__.event.listen<string>("pad-button", (event) => handler(event.payload));
+
+export const deleteConverted = (): Promise<void> => window.__TAURI__.core.invoke("delete_converted");
 
 export const openFolder = (which: Folder): Promise<void> => window.__TAURI__.core.invoke("open_folder", { which });
 
@@ -478,6 +553,8 @@ export interface RemoteCard {
   publisher?: string | null;
   /** Where the mod says its models and pictures come from. */
   source?: string | null;
+  /** The mods it needs; missing in a list of mods and from an older server. One without a name is not in the Workshop. */
+  needs?: { id: string; name: string | null; author: string | null }[] | null;
   /** The version the preset runs. */
   installed: string | null;
   update: boolean;

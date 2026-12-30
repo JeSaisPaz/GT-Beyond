@@ -14,15 +14,16 @@ use gtcore::launch::{
     BUILTIN_MODS, E_PROFILE_LOCKED, Library, ModPin, ProfileConfig, VANILLA_ID, select,
 };
 use gtcore::manifest::{compare_versions, is_release_version, is_valid_mod_id};
-use gtcore::package::unpack_file_with_limits;
+use gtcore::package::unpack_file_with_job;
 use gtcore::resolver::{Clash, find_clashes};
 use gtcore::saves::{BACKUPS_KEPT, backup_save};
 use gtcore::{
     CoreError, E_DEP_MISSING, E_MANIFEST_FIELD, E_ORDER_CYCLE, E_PACKAGE_SIZE, Manifest, Result,
-    resolve, sha256_file,
+    resolve, sha256_file_with_job,
 };
 
 use crate::integrity::installed_sha;
+use crate::setup::{DiskSpace, SpaceProbe, check_room};
 use workshop_client::source::{
     E_CHECKSUM, E_MOD_UNAVAILABLE, E_SOURCE, E_SOURCE_TIMEOUT, HttpSource, MAX_PACKAGE_BYTES,
     ModSource, PLAY_UPDATE_DEADLINE, RemoteVersion, interrupted,
@@ -31,8 +32,8 @@ use crate::state::{LauncherState, PermissionBook, PermissionPrompt};
 
 /// A preset, a share code or a chain of dependencies holds at most this many mods.
 pub const MAX_MODS: usize = 64;
-/// Most that one operation (add, update, apply) unpacks.
-pub const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Most that one operation (add, update, apply) unpacks: a few mods with tracks.
+pub const MAX_UNPACKED_BYTES: u64 = 20 << 30;
 
 fn io_err(path: &std::path::Path, e: std::io::Error) -> CoreError {
     CoreError::new(crate::state::E_INSTALL_IO, format!("{}: {e}", path.display()))
@@ -63,6 +64,15 @@ pub(crate) fn check_remote(v: &RemoteVersion, id: &str) -> Result<()> {
         .with_mod(id))
 }
 
+/// An update that waits for the player's yes, noted so that it is not unpacked and looked at again before every Play.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Waits {
+    /// Of the package, and the version it would replace.
+    sha256: String,
+    from: String,
+    asks: Widening,
+}
+
 /// Checked, unpacked packages on their way into the library. Dropping it
 /// removes what was not installed.
 pub(crate) struct Staging {
@@ -74,6 +84,7 @@ pub(crate) struct Staging {
     mods: Vec<(RemoteVersion, Manifest, bool)>,
     /// How much may still be unpacked.
     left: u64,
+    space: &'static (dyn SpaceProbe + Sync),
 }
 
 impl Staging {
@@ -92,7 +103,7 @@ impl Staging {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).map_err(|e| io_err(&dir, e))?;
         let kept = mods_dir.join(".kept");
-        Ok(Self { dir, kept, mods: Vec::new(), left: MAX_UNPACKED_BYTES })
+        Ok(Self { dir, kept, mods: Vec::new(), left: MAX_UNPACKED_BYTES, space: &DiskSpace })
     }
 
     /// Download `v` and check all of it: size, checksum, archive limits, that it
@@ -107,13 +118,25 @@ impl Staging {
         let unpacked = self.dir.join(number.to_string());
         let _ = fs::remove_file(&package);
         let _ = fs::remove_dir_all(&unpacked);
+        let quiet = Job::default();
+        let job = src.job().unwrap_or(&quiet);
+        let name = if v.name.is_empty() { id } else { &v.name };
+        // An older server does not say what it unpacks to.
+        let unpacks = v.unpacked.unwrap_or(v.size);
         let kept = self.kept.join(format!("{id}.gtmod"));
-        let here = fs::metadata(&kept).is_ok_and(|m| m.len() == v.size)
-            && fs::copy(&kept, &package).is_ok()
-            && sha256_file(&package).is_ok_and(|sha| sha == v.sha256);
+        let here = fs::metadata(&kept).is_ok_and(|m| m.len() == v.size) && {
+            check_room(self.space, &self.dir, name, unpacks)?;
+            // The same file under two names, where the disk can.
+            (fs::hard_link(&kept, &package).is_ok() || fs::copy(&kept, &package).is_ok())
+                && sha256_file_with_job(&package, job).is_ok_and(|sha| sha == v.sha256)
+        };
+        job.check()?;
         if !here {
+            let _ = fs::remove_file(&package);
             let part = package.with_extension("part");
             let kept_part = self.kept.join(format!("{id}@{}.part", v.sha256));
+            let there = fs::metadata(&kept_part).map_or(0, |m| m.len());
+            check_room(self.space, &self.dir, name, v.size.saturating_sub(there).saturating_add(unpacks))?;
             // Taken away, so that no other download writes to it.
             let _ = fs::rename(&kept_part, &part);
             if let Err(e) = src.fetch(v, &package) {
@@ -127,15 +150,21 @@ impl Staging {
         }
         let size = fs::metadata(&package).map_err(|e| io_err(&package, e))?.len();
         // The size is compared first: a file of the wrong size is never read.
-        if size != v.size || sha256_file(&package).map_err(|e| io_err(&package, e))? != v.sha256 {
+        let damaged = size != v.size
+            || !here
+                && sha256_file_with_job(&package, job)
+                    .map_err(|e| job.check().err().unwrap_or_else(|| io_err(&package, e)))?
+                    != v.sha256;
+        if damaged {
             let message = format!("the download of '{id}' {} is damaged or was changed", v.version);
             return Err(CoreError::new(E_CHECKSUM, message).with_mod(id));
         }
         // The archive may use what this operation has left, and no more.
         let mut limits = Limits::default();
-        let short = self.left < limits.max_total_size;
+        let short = self.left < limits.max_track_total;
         limits.max_total_size = limits.max_total_size.min(self.left);
-        let info = unpack_file_with_limits(&package, &unpacked, &limits).map_err(|e| {
+        limits.max_track_total = limits.max_track_total.min(self.left);
+        let info = unpack_file_with_job(&package, &unpacked, &limits, job).map_err(|e| {
             if !(short && e.code == E_PACKAGE_SIZE) {
                 return e;
             }
@@ -160,7 +189,8 @@ impl Staging {
             return Err(CoreError::new(E_SOURCE, message).with_mod(id));
         }
         LauncherState::scan_undeclared_permissions(&manifest)?;
-        let unsigned = src.keys().is_some_and(|keys| !signed(keys, src, &package, v));
+        let unsigned = src.keys().is_some_and(|keys| !signed(keys, src, &package, v, job));
+        job.check()?;
         self.mods.push((v.clone(), manifest.clone(), unsigned));
         Ok(manifest)
     }
@@ -205,6 +235,21 @@ impl Staging {
         self.mods.iter().find(|(_, m, _)| m.root == manifest.root).map(|(v, ..)| v.sha256.as_str())
     }
 
+    /// What `<id>.waits` says of the update `v` of the version `from`: the question it waits with.
+    fn waiting(&self, v: &RemoteVersion, from: &str) -> Option<Widening> {
+        let waits: Waits = serde_json::from_slice(&fs::read(self.kept.join(format!("{}.waits", v.id))).ok()?).ok()?;
+        (waits.sha256 == v.sha256 && waits.from == from).then_some(waits.asks)
+    }
+
+    /// Only a shortcut: losing it costs another look at the package.
+    fn remember(&self, waits: &Waits) {
+        if fs::create_dir_all(&self.kept).is_ok()
+            && let Ok(text) = serde_json::to_vec(waits)
+        {
+            let _ = fs::write(self.kept.join(format!("{}.waits", waits.asks.id)), text);
+        }
+    }
+
     /// Move the downloads in `take` into the library and keep the packages of
     /// the others. Returns what was installed.
     pub(crate) fn commit(
@@ -217,6 +262,7 @@ impl Staging {
             if take.iter().any(|m| m.root == manifest.root) {
                 state.add_to_library(&self.dir.join(number.to_string()), v)?;
                 let _ = fs::remove_file(self.kept.join(format!("{}.gtmod", v.id)));
+                let _ = fs::remove_file(self.kept.join(format!("{}.waits", v.id)));
                 installed.push(v.clone());
             } else {
                 self.keep(number);
@@ -235,8 +281,8 @@ impl Drop for Staging {
 
 /// Whether the owner signed the package `v`, or, for an update the server approved by itself, every file in it that
 /// matters. What is signed is worked out from the package here. A warning hangs on it, nothing is refused.
-fn signed(keys: &Keys, src: &dyn ModSource, package: &Path, v: &RemoteVersion) -> bool {
-    let Ok(scan) = gtcore::scan::scan_package(package) else { return false };
+fn signed(keys: &Keys, src: &dyn ModSource, package: &Path, v: &RemoteVersion, job: &Job) -> bool {
+    let Ok(scan) = gtcore::scan::scan_package_with_job(package, &Limits::default(), job) else { return false };
     let text = approval_text(&v.id, &v.version, &v.sha256, scan.unsafe_flag);
     v.signature.as_deref().is_some_and(|signature| keys.verify(&text, signature))
         // The server never approves an unsafe mod by itself.
@@ -372,9 +418,17 @@ pub struct Coming {
 /// The mod in the package file, and what it changes. Nothing is installed.
 pub fn plan_file(state: &LauncherState, package: &Path) -> Result<Coming> {
     let staging = Staging::new(&state.paths.mods_dir)?;
+    check_room_for_file(package, &staging.dir)?;
     let dir = staging.dir.join("file");
     gtcore::package::unpack_file(package, &dir)?;
     Ok(coming(&Manifest::load(&dir)?))
+}
+
+/// Refuses the package file before it is unpacked in `dir` where not even as much is free as it has itself.
+pub(crate) fn check_room_for_file(package: &Path, dir: &Path) -> Result<()> {
+    let need = fs::metadata(package).map_err(|e| io_err(package, e))?.len();
+    let name = package.file_name().unwrap_or_default().to_string_lossy();
+    check_room(&DiskSpace, dir, &name, need)
 }
 
 fn coming(m: &Manifest) -> Coming {
@@ -468,7 +522,7 @@ pub struct UpdateReport {
 }
 
 /// An update that would change something the version in use does not.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Widening {
     pub id: String,
     pub name: String,
@@ -644,12 +698,21 @@ impl UpdateCheck {
 
     /// [`Self::download`] from the server at `url`, for at most `PLAY_UPDATE_DEADLINE`.
     pub fn download_before_play(self, url: &str) -> Result<Downloaded> {
-        self.download(&HttpSource::new(url, Job::default())?.deadline(PLAY_UPDATE_DEADLINE))
+        self.download_for_play(&HttpSource::new(url, Job::default())?.deadline(PLAY_UPDATE_DEADLINE))
+    }
+
+    /// [`Self::download`] before a game, where no yes can follow: an update known to wait for one is only named again.
+    pub fn download_for_play(self, src: &dyn ModSource) -> Result<Downloaded> {
+        self.gather(src, true)
     }
 
     /// Asks about every mod first, so that a pull is heard however long the updates take, and then gets the updates,
     /// the smallest first. When the server stops answering, what has arrived until then is used.
     pub fn download(self, src: &dyn ModSource) -> Result<Downloaded> {
+        self.gather(src, false)
+    }
+
+    fn gather(self, src: &dyn ModSource, for_play: bool) -> Result<Downloaded> {
         let current = select(&self.profile, &self.library)?;
         let mut staging = Staging::new(&self.mods_dir)?;
         let (mut report, mut pulled) = (UpdateReport::default(), Vec::new());
@@ -662,7 +725,12 @@ impl UpdateCheck {
                 latest.map_or(Ok(None), |v| check_remote(&v, &old.id).map(|()| Some(v)))
             });
             match found {
-                Ok(Some(v)) if compare_versions(&v.version, &old.version).is_gt() => wanted.push((at, v)),
+                Ok(Some(v)) if compare_versions(&v.version, &old.version).is_gt() => {
+                    match staging.waiting(&v, &old.version).filter(|_| for_play) {
+                        Some(asks) => report.widened.push(asks),
+                        None => wanted.push((at, v)),
+                    }
+                }
                 Ok(_) => {}
                 Err(e) => {
                     if note(&mut report, &old.id, e)? {
@@ -777,7 +845,15 @@ impl Downloaded {
         let (mut taken, mut refused) = fitting(&current, updates);
         // An update that does more than the player has had until now waits until they have been told. Only one that
         // could be taken is asked about.
-        report.widened = taken.iter().filter_map(|(id, set)| widening(&current, id, set, accepted)).collect();
+        for (id, set) in &taken {
+            let Some(asks) = widening(&current, id, set, accepted) else { continue };
+            let sha = set.iter().find(|m| m.id == *id).and_then(|m| staging.sha_of(m));
+            let from = current.iter().find(|m| m.id == *id);
+            if let (Some(sha), Some(from)) = (sha, from) {
+                staging.remember(&Waits { sha256: sha.to_string(), from: from.version.clone(), asks: asks.clone() });
+            }
+            report.widened.push(asks);
+        }
         if !report.widened.is_empty() {
             taken.retain(|(id, _)| report.widened.iter().all(|w| w.id != *id));
             // What is left may have fitted only together with one that waits.
@@ -875,20 +951,39 @@ mod tests {
                 }
             })
             .collect();
-        assert_eq!(MAX_UNPACKED_BYTES, 2 * 1024 * 1024 * 1024);
+        assert_eq!(MAX_UNPACKED_BYTES, 20 << 30);
         let dir = root.join("staging");
         fs::create_dir_all(&dir).unwrap();
         // Room for one of the two.
         let kept = root.join("kept");
-        let mut staging = Staging { dir, kept, mods: Vec::new(), left: 1500 };
+        let mut staging = Staging { dir, kept, mods: Vec::new(), left: 1500, space: &DiskSpace };
         let source = Folder(root.clone());
         staging.fetch(&source, "a", &remote[0]).unwrap();
         assert!(staging.left < 500, "{}", staging.left);
         let error = staging.fetch(&source, "b", &remote[1]).unwrap_err();
         assert_eq!(error.code, E_PACKAGE_SIZE);
-        assert!(error.message.contains("2 GiB"), "{error}");
+        assert!(error.message.contains("20 GiB"), "{error}");
         assert_eq!(staging.mods.len(), 1);
         assert!(!staging.dir.join("1").exists(), "nothing of the second mod stays unpacked");
+
+        // No room: said with both numbers, and nothing is asked of the server.
+        struct Free(u64);
+        impl SpaceProbe for Free {
+            fn free(&self, _: &Path) -> Result<u64> {
+                Ok(self.0)
+            }
+        }
+        staging.left = MAX_UNPACKED_BYTES;
+        let large = RemoteVersion { size: 4 << 30, unpacked: Some(5 << 30), name: "Harbour".into(), ..remote[1].clone() };
+        staging.space = &Free(9_640_000_000);
+        let error = staging.fetch(&source, "b", &large).unwrap_err();
+        assert_eq!(error.code, crate::setup::E_NO_ROOM);
+        assert_eq!(error.message, "'Harbour' needs 9.7 GB on this disk, and 9.6 GB are free");
+        assert!(!staging.dir.join("1.gtmod").exists());
+        // What has arrived of it before need not come again.
+        fs::create_dir_all(&staging.kept).unwrap();
+        fs::write(staging.kept.join(format!("b@{}.part", large.sha256)), vec![0; 40_000_000]).unwrap();
+        assert_eq!(staging.fetch(&source, "b", &large).unwrap_err().code, E_CHECKSUM);
         drop(staging);
         let _ = fs::remove_dir_all(root);
     }

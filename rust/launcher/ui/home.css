@@ -36,7 +36,8 @@ body.home::before { content: ""; position: fixed; z-index: 1; inset: 0 0 auto; h
 .gtile::before { content: ""; position: absolute; left: 6%; right: 6%; bottom: calc(var(--u) * -9); height: calc(var(--u) * 16); background: radial-gradient(closest-side, rgb(214 112 20 / 0.75), transparent); opacity: 0; }
 .gtile:focus::before { opacity: 1; }
 
-.gtile .icon { bottom: calc(var(--u) * 13); width: calc(var(--u) * 82); height: calc(var(--u) * 64); object-fit: contain; }
+/* The pictures keep their floor shadow and some air below the object: they reach down over the tray. */
+.gtile .icon { bottom: calc(var(--u) * 5); width: calc(var(--u) * 86); height: calc(var(--u) * 73); object-fit: contain; }
 .gtile-play .icon { bottom: calc(var(--u) * 10); width: calc(var(--u) * 190); height: calc(var(--u) * 142); }
 /* The game's own drawing fills its picture to the edges; the disc's has air around the car. */
 .gtile-play .portrait { bottom: calc(var(--u) * 21); width: calc(var(--u) * 170); height: calc(var(--u) * 115); }

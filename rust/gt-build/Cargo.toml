@@ -7,6 +7,10 @@ rust-version.workspace = true
 description = "Prepares the game from the player's own disc copy"
 
 [dependencies]
+# Also the helper a mod's converter of a disc image runs in, and the maker of its tracks: on Windows it may need no
+# DLL beside it.
+discbox = { path = "../discbox" }
+trackprep = { path = "../trackprep" }
 gtcore = { path = "../gtcore" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -16,4 +20,7 @@ sha2 = "0.11.3"
 libc = "=0.2.191"
 
 [dev-dependencies]
+gttrack = { path = "../gttrack" }
+trackmake = { path = "../trackmake" }
+wat = "1"
 flate2 = "=1.1.11"

@@ -90,7 +90,8 @@ body[data-pointer] .arrow-sprite { display: none; }
 
 /* First start: words on the left; on the right a tray, empty until the disc is there. */
 .stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); align-items: center; padding: 1.2rem 5rem; min-height: 0; }
-[data-screen="first"] .stage:has([data-show][hidden]) { background: url("/icons/disc-tray.svg") right 6vw center / 38vw auto no-repeat; }
+/* The disc stands on the home screen's lit tray. */
+[data-screen="first"] .stage:has([data-show][hidden]) { background: url("/icons/disc.webp") right 7vw top calc(50% - 0.75vw) / 36vw auto no-repeat, url("/icons/tray-race-lit.svg") right 6vw top calc(50% + 7.5vw) / 38vw 17vw no-repeat; }
 .stage .panel { display: flex; flex-direction: column; align-items: flex-start; gap: 1rem; width: min(25rem, 100%); }
 .stage .panel[hidden] { display: none; }
 .need { color: var(--text); }

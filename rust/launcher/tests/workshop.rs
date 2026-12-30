@@ -46,14 +46,19 @@ fn detail(store: &[Version], id: &str, shown: impl Fn(&Version) -> bool) -> Opti
     let versions: Vec<&Version> = store.iter().filter(|v| v.manifest.id == id && shown(v)).collect();
     let newest = versions.iter().rev().find(|v| !v.pulled).or(versions.last())?;
     let m = &newest.manifest;
-    Some(json!({
+    let mut detail = json!({
         "mod_data": {
             "id": m.id, "name": m.name, "author": m.author,
             "summary": m.description.clone().unwrap_or_default(),
             "latest_version": m.version, "permissions": m.permissions,
         },
         "versions": versions.iter().map(|v| version_json(v)).collect::<Vec<_>>(),
-    }))
+    });
+    // Of a mod without any this server says nothing, as one from before the list.
+    if !m.depends.is_empty() {
+        detail["needs"] = m.depends.iter().map(|id| json!({ "id": id, "name": "The library", "author": "kaz" })).collect();
+    }
+    Some(detail)
 }
 
 fn answer(store: &Store, method: &str, target: &str, token: &str, body: Vec<u8>, root: &Path) -> (u16, Vec<u8>) {
@@ -254,6 +259,9 @@ fn publish_review_browse_install_update_and_pull() {
 
     assert_eq!(source.search("cup", 1).unwrap().mods[0].id, "cup");
     assert_eq!(source.detail("cup").unwrap().unwrap().summary, "A cup with a picture.");
+    let needs = |id: &str| source.detail(id).unwrap().unwrap().needs.map(|all| all.into_iter().map(|one| (one.id, one.name, one.author)).collect::<Vec<_>>());
+    assert_eq!(needs("cup"), Some(vec![("library".into(), Some("The library".into()), Some("kaz".into()))]));
+    assert_eq!(needs("library"), None);
     assert_eq!(source.icon("cup", "1.0.0").unwrap().as_deref(), Some(ICON));
     assert_eq!(source.icon("library", "1.0.0").unwrap(), None);
 

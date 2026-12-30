@@ -88,7 +88,9 @@ pub fn cards(state: &LauncherState, preset: &str) -> Result<Vec<ModCard>> {
             if m.effective_unsafe() {
                 warn("mods.warn.unsafe", None);
             }
-            if m.check_api().is_err() {
+            if m.check_api().is_err() && !m.is_for_newer() {
+                warn("mods.warn.old", None);
+            } else if m.check_api().is_err() {
                 warn("mods.warn.api", Some(m.api.trim_start_matches(['^', '~', '=', '>', ' ']).to_string()));
             }
             if on && !state.grants.granted(&m.id, m) {
@@ -561,6 +563,7 @@ mod tests {
             version: "1.0.0".into(),
             sha256: gtcore::sha256_file(&package).unwrap(),
             size: fs::metadata(&package).unwrap().len(),
+            unpacked: None,
             name: "The racer".into(),
             areas: vec!["physics".into()],
             signature: None,
@@ -654,6 +657,10 @@ mod tests {
         fs::write(root.join("data/mods/newer/1.0.0/mod.toml"), &toml).unwrap();
         state.refresh_mods();
         assert_eq!(keys(&cards(&state, "preset-race-day").unwrap()[0]), [("mods.warn.api", Some("1.99"))]);
+        // An update of GT Beyond would not help this one.
+        fs::write(root.join("data/mods/newer/1.0.0/mod.toml"), toml.replace("^1.99", "~1.0")).unwrap();
+        state.refresh_mods();
+        assert_eq!(keys(&cards(&state, "preset-race-day").unwrap()[0]), [("mods.warn.old", None)]);
     }
 
     #[test]

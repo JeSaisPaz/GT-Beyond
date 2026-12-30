@@ -2,7 +2,7 @@
   "schema": "gt.launch_plan.v2",
   "profile_id": "samples",
   "profile_resolved_path": "work/launcher-golden/profiles/samples/profile.resolved.json",
-  "profile_resolved_sha256": "1782d8786af867dbece66fbf4400381b8f17b57dae7793c52d9f40501bde543a",
+  "profile_resolved_sha256": "f24d352049a84dfea7a08cdc6716ff9bb4c49c0a6361acbafc577fb56bd3311e",
   "mods_enabled": true,
   "forced_gpu_by_enhancement": false,
   "settings": {
@@ -22,6 +22,8 @@
     "colour_grade": 0,
     "bloom": 0,
     "vignette": 0,
+    "track_detail": "full",
+    "car_lighting": "original",
     "graphics_card": "",
     "hd_art": true,
     "hd_textures": "",

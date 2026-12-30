@@ -8,7 +8,8 @@ use gtcore::CoreError;
 use gtcore::art::Lang;
 use gtcore::controls::{BUTTONS, Bindings, is_fixed, read_controls, write_controls};
 use gtcore::job::Job;
-use gtcore::settings::{RendererMode, ScreenMode, Settings};
+use gtcore::settings::{CarLighting, RendererMode, ScreenMode, Settings, TrackDetail};
+use launcher::disc_images;
 use launcher::audio;
 use launcher::cards;
 use launcher::data_move;
@@ -56,6 +57,8 @@ pub struct Options {
     colour_grade: u8,
     bloom: u8,
     vignette: u8,
+    track_detail: TrackDetail,
+    car_lighting: CarLighting,
     /// Part of the name of the card to draw on, "" for the fastest.
     graphics_card: String,
     hd_art: bool,
@@ -71,6 +74,9 @@ pub struct Options {
     data: String,
     disc: String,
     saves: String,
+    converted: String,
+    /// Megabytes the converted files take.
+    converted_mb: u64,
     /// The mod server, "" for none.
     server: String,
     /// The launcher's own sound, in per cent.
@@ -94,6 +100,8 @@ pub enum Change {
     ColourGrade(u8),
     Bloom(u8),
     Vignette(u8),
+    TrackDetail(TrackDetail),
+    CarLighting(CarLighting),
     GraphicsCard(String),
     HdArt(bool),
     HdTextures(String),
@@ -121,6 +129,8 @@ pub enum Folder {
     Data,
     Disc,
     Saves,
+    /// What was converted from the player's disc images.
+    Converted,
 }
 
 fn controls_path(data: &Path, settings: &Settings) -> PathBuf {
@@ -145,6 +155,7 @@ fn folder(state: &LauncherState, data: &Path, which: Folder) -> Result<PathBuf, 
         Folder::Data => data.to_path_buf(),
         Folder::Disc => data.join("disc"),
         Folder::Saves => state.save_root(&state.active_profile)?,
+        Folder::Converted => data.join(disc_images::FOLDER),
     })
 }
 
@@ -170,6 +181,8 @@ pub fn options_info(launcher: State<'_, Launcher>) -> Result<Options, CoreError>
             colour_grade: settings.colour_grade,
             bloom: settings.bloom,
             vignette: settings.vignette,
+            track_detail: settings.track_detail,
+            car_lighting: settings.car_lighting,
             graphics_card: settings.graphics_card,
             hd_art: settings.hd_art,
             hd_textures: settings.hd_textures,
@@ -183,6 +196,8 @@ pub fn options_info(launcher: State<'_, Launcher>) -> Result<Options, CoreError>
             data: show(&data),
             disc: show(&folder(state, &data, Folder::Disc)?),
             saves: show(&folder(state, &data, Folder::Saves)?),
+            converted: show(&folder(state, &data, Folder::Converted)?),
+            converted_mb: disc_images::size(&data).div_ceil(1_000_000),
             server: state.server.clone(),
             music_volume: state.music_volume,
             menu_volume: state.menu_volume,
@@ -220,6 +235,8 @@ pub fn set_option(launcher: State<'_, Launcher>, change: Change) -> Result<(), C
             Change::ColourGrade(on) => settings.colour_grade = on,
             Change::Bloom(on) => settings.bloom = on,
             Change::Vignette(on) => settings.vignette = on,
+            Change::TrackDetail(detail) => settings.track_detail = detail,
+            Change::CarLighting(lighting) => settings.car_lighting = lighting,
             Change::GraphicsCard(name) => settings.graphics_card = name,
             Change::HdArt(on) => settings.hd_art = on,
             Change::HdTextures(pack) => settings.hd_textures = pack,
@@ -269,6 +286,14 @@ pub fn reset_controls(launcher: State<'_, Launcher>) -> Result<(), CoreError> {
 #[tauri::command]
 pub fn capture_pad(shell: State<'_, Shell>, on: bool) {
     shell.capture(on);
+}
+
+/// Deletes what was converted from disc images; it is made again at the next Play.
+#[tauri::command]
+pub fn delete_converted(playing: State<'_, Playing>) -> Result<(), CoreError> {
+    // Not under a running game's feet.
+    let _no_game = playing.begin()?;
+    disc_images::clear(&data_dir()?)
 }
 
 #[tauri::command]

@@ -1430,6 +1430,40 @@ fn what_a_mod_changes_is_known_before_it_is_installed_and_an_update_that_does_mo
 }
 
 #[test]
+fn an_update_that_waits_for_a_yes_is_not_fetched_and_checked_again_at_every_play() {
+    let root = temp_root("waits");
+    let mut server = Fake::default();
+    let adc = "build/adc/scripts/main.adc";
+    server.publish(&root, "a", "1.0.0", "", &[(adc, &calls(&["gtts:career::credits"]))]);
+    let mut state = launcher(&root);
+    add_with_dependencies(&server, &mut state, "a").unwrap();
+    server.publish(&root, "a", "1.1.0", "", &[(adc, &calls(&["gtts:career::addCredits"]))]);
+    let play = |server: &Fake, state: &mut LauncherState| {
+        let found = UpdateCheck::new(state, "p").unwrap().download_for_play(server).unwrap();
+        found.install(state, &[]).unwrap()
+    };
+    let asked = |report: &launcher::update::UpdateReport| {
+        report.widened.iter().map(|w| (w.version.clone(), w.areas.clone())).collect::<Vec<_>>()
+    };
+    let first = play(&server, &mut state);
+    assert_eq!(asked(&first), [("1.1.0".to_string(), vec!["career".to_string()])]);
+    let fetched = server.fetched.borrow().len();
+    // With the download gone, only one who looks at it again would fetch it.
+    fs::remove_file(paths(&root).mods_dir.join(".kept/a.gtmod")).unwrap();
+    assert_eq!(asked(&play(&server, &mut state)), asked(&first), "it is still asked about");
+    assert_eq!(server.fetched.borrow().len(), fetched);
+    // Another version is looked at, and the yes takes it.
+    server.publish(&root, "a", "1.2.0", "", &[(adc, &calls(&["gtts:career::setCredits"]))]);
+    assert_eq!(asked(&play(&server, &mut state))[0].0, "1.2.0");
+    assert_eq!(server.fetched.borrow().len(), fetched + 1);
+    let yes = [("a".to_string(), "1.2.0".to_string())];
+    assert_eq!(update_preset_accepting(Some(&server), &mut state, "p", &yes).unwrap().updated, ["a"]);
+    assert_eq!(pins(&state), [pin("a", "1.2.0")]);
+    assert!(!paths(&root).mods_dir.join(".kept/a.waits").exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn the_same_package_installed_under_0_2_0_raises_no_question_after_the_detection_changed() {
     let root = temp_root("areas-old");
     let mut server = Fake::default();

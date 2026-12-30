@@ -4,6 +4,7 @@ pub mod audio;
 pub mod build;
 pub mod cards;
 pub mod data_move;
+pub mod disc_images;
 pub mod integrity;
 pub mod learn;
 pub mod lock;
