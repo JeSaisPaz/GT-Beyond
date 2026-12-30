@@ -1,15 +1,15 @@
 {
-  "version": "0.5.0",
-  "notes": "New: accounts and the showcase\nYou can make an account on the website: a name, a password and ten recovery codes. No email address is asked for. GitHub can be linked and is only needed to publish mods.\nMods in the Workshop have pages of their own now, with pictures, videos and news, and players can post their own pictures and videos in the showcase.\n\"Sign in\" in the launcher opens the website and works with your account.\nCars of mods",
-  "pub_date": "2026-12-29T23:00:47Z",
+  "version": "0.6.0",
+  "notes": "New: liveries\nMods can bring painted versions of the game's own cars, with colours, stripes, shapes, text and pictures. You buy them at the dealer like any other car, and race, replay and save with them.\nA livery mod holds only the author's layers, never a model of the game. GT Beyond paints the car on your PC from your own disc, once, before the first start with the mod. You see how far it is and can cancel.\nSwitch the mod off and its cars rest. Switch it on again and they are back in your garage.\nFor authors",
+  "pub_date": "2026-12-30T04:44:29Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/JeSaisPaz/GT-Beyond/releases/download/v0.5.0/GT-Beyond_0.5.0_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSZTZIRHRzOWhYc3BWMVFka3ZveWlIRitTdyt5QzdUYlBVOE5EbVFQNk1kR1ZMOElQTGhXeEl5WThuU3lsNUE5ejlyc0RSVGMrTEJLYnArSkNZekJSYXVPZ2sycWRtSndJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTg1MjQ3CWZpbGU6R1QtQmV5b25kXzAuNS4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjUuMAozendwQk5CNXVQNGFvelVEYXZNRzlLbWFYTjNrVVJPQ0Y0U3cwWkhTTVEydkRyQTQ3K0JEZHBFWkpWa2t3UStVVmVhRzlWMDVTd0l5TUNDUjFNYlJCZz09Cg=="
+      "url": "https://github.com/JeSaisPaz/GT-Beyond/releases/download/v0.6.0/GT-Beyond_0.6.0_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSZTZIRHRzOWhYc2d4ajhLNUN4UXNiOFhjZ1Z1TkFuMWlyRDRyUWNiWnVlbzNicExYaFIvcmZlSzMwSW5YOFdraFZkSHZVQmRwdTBJN2xNK0xmL2piSHNOVzlXMWxiK0FjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjA1ODY5CWZpbGU6R1QtQmV5b25kXzAuNi4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjYuMApYWmNhb0grSnAvWjkyL25qSmNPd2dOTTI5Y2VaeVNkTXlBa3VvTHA4SlhjYkV3YVVUNHY2dmdsSGl3NkdwaURkY1IrNUE5Vzh5ZStYMW1oN0tmWm1DZz09Cg=="
     },
     "linux-x86_64": {
-      "url": "https://github.com/JeSaisPaz/GT-Beyond/releases/download/v0.5.0/GT-Beyond_0.5.0_amd64.AppImage",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSZTZIRHRzOWhYc3J3ZzFwQ0tmU0xDY0xCbU5vejVRU3dlTUIyb2VJczhkcTVGN2xXOEVLc2J5NGRHbkZWRXU3ZUMzSWFsVzVIMWdJRDhBSzJsQVpmVzQzZkk2djhxanc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NTg1MjQ3CWZpbGU6R1QtQmV5b25kXzAuNS4wX2FtZDY0LkFwcEltYWdlCXZlcnNpb246MC41LjAKWWptOWxpRE9ZZUFHQzdzUTM4cUVqOGRNMWhNTVhMUnZ3cXBJVEtJaDFwdXdpNzI0anZUdFczNGZIYjl1QjZUMlpFM0l2bmd1bzdyYWQ5YVZTWDUxQ2c9PQo="
+      "url": "https://github.com/JeSaisPaz/GT-Beyond/releases/download/v0.6.0/GT-Beyond_0.6.0_amd64.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSZTZIRHRzOWhYc2prMXNNZ2VTMklQbVB5WHlURTQ1SFkwYUVLREJyVUJYclpKaVNrVEJWdmUyZjdIYUFqZzlrcmcrMVJIUkxkZTZubFJwVlExYzRUWVMzdDRxV2JjY0FvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjA1ODcwCWZpbGU6R1QtQmV5b25kXzAuNi4wX2FtZDY0LkFwcEltYWdlCXZlcnNpb246MC42LjAKNS9LeDlENTNwWEQ2eFdzY01XVk9UK1FZV3NiZmgvODdRV0FUdlJoL21PNnRTUUlSSWEyUk9DNmErRkdmMnRBMk1wdHBQVFM5TW1UMWMrZkhudm1yQkE9PQo="
     }
   }
 }
