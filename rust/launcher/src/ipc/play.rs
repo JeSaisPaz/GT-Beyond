@@ -10,6 +10,7 @@ use carpaint::Layouts;
 use carpaint::made::{LiveryProblem, prepare_launch};
 use gtcore::launch::{LaunchPlan, LeftOut};
 use launcher::disc_images::{self, Answers, Prepared, Question, Runner};
+use launcher::intro;
 use launcher::play::{E_PLAY_BUSY, PadCtl, PlayOutcome, WindowCtl, play as run_game};
 use launcher::setup::{DiskSpace, Stage};
 use launcher::update::{UpdateCheck, UpdateReport};
@@ -163,6 +164,7 @@ pub async fn play(
         };
         // Without it no track is made, and each says so. Why not this program itself: `Runner::by_this_program`.
         let helper = launcher::build::bundled_builder().unwrap_or_default();
+        let mut intro_shown = false;
         loop {
             if let Some(outcome) = unsaid(&plan, &without) {
                 return Ok(Played { outcome, update, liveries, tracks, chosen });
@@ -170,6 +172,17 @@ pub async fn play(
             // Cars are painted and tracks are made here, while other commands answer: `cancel_job` stops it, and the game does not start.
             liveries = prepare_launch(&plan, &data, &Layouts::by_this_program(), &begin("cars"))?;
             tracks = trackprep::prepare_launch(&plan, &data, &helper, &begin("tracks"))?;
+            // The player's own intro film plays where the PSP intro would: before the game opens.
+            // The current runtime cannot play an mp4/mkv itself; see launcher::intro.
+            if !intro_shown {
+                intro_shown = true;
+                let film = intro::Intro::load(&data);
+                if !film.file.is_empty()
+                    && let Err(error) = intro::play(Path::new(&film.file))
+                {
+                    eprintln!("gt-beyond: the intro film was not played: {error}");
+                }
+            }
             let outcome = run_game(&plan, &Pads(app.clone()), &Window(window.clone()))?;
             let next = launcher.with(&data, |state| {
                 state.after_play(&preset);

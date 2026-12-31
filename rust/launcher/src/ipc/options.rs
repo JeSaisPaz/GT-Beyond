@@ -13,6 +13,7 @@ use launcher::disc_images;
 use launcher::audio;
 use launcher::cards;
 use launcher::data_move;
+use launcher::intro;
 use launcher::paths;
 use launcher::setup::DiskSpace;
 use launcher::state::LauncherState;
@@ -63,6 +64,10 @@ pub struct Options {
     graphics_card: String,
     hd_art: bool,
     hd_textures: String,
+    /// Our own sharper track textures (Task 7's setting).
+    hd_tracks: bool,
+    /// The player's own intro film; empty for the disc's.
+    intro_file: String,
     pad_deadzone: u8,
     steer_sensitivity: u16,
     pedal_full_at: u8,
@@ -105,6 +110,8 @@ pub enum Change {
     GraphicsCard(String),
     HdArt(bool),
     HdTextures(String),
+    HdTracks(bool),
+    IntroFile(String),
     PadDeadzone(u8),
     SteerSensitivity(u16),
     PedalFullAt(u8),
@@ -186,6 +193,8 @@ pub fn options_info(launcher: State<'_, Launcher>) -> Result<Options, CoreError>
             graphics_card: settings.graphics_card,
             hd_art: settings.hd_art,
             hd_textures: settings.hd_textures,
+            hd_tracks: settings.hd_tracks,
+            intro_file: intro::Intro::load(&data).file,
             pad_deadzone: settings.pad_deadzone,
             steer_sensitivity: settings.steer_sensitivity,
             pedal_full_at: settings.pedal_full_at,
@@ -218,6 +227,13 @@ pub async fn graphics_cards(launcher: State<'_, Launcher>) -> Result<Vec<String>
 #[tauri::command]
 pub fn set_option(launcher: State<'_, Launcher>, change: Change) -> Result<(), CoreError> {
     let data = data_dir()?;
+    let change = match change {
+        Change::IntroFile(file) => {
+            intro::Intro::save(&data, &file)?;
+            return Ok(());
+        }
+        change => change,
+    };
     launcher.with(&data, |state| {
         state.update_settings(|settings| match change {
             Change::Enhanced(true) => {
@@ -240,6 +256,8 @@ pub fn set_option(launcher: State<'_, Launcher>, change: Change) -> Result<(), C
             Change::GraphicsCard(name) => settings.graphics_card = name,
             Change::HdArt(on) => settings.hd_art = on,
             Change::HdTextures(pack) => settings.hd_textures = pack,
+            Change::HdTracks(on) => settings.hd_tracks = on,
+            Change::IntroFile(_) => {}
             Change::PadDeadzone(percent) => settings.pad_deadzone = percent,
             Change::SteerSensitivity(percent) => settings.steer_sensitivity = percent,
             Change::PedalFullAt(percent) => settings.pedal_full_at = percent,

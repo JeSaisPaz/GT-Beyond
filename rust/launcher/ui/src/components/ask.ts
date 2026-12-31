@@ -187,6 +187,14 @@ const PROBLEMS: Record<string, string> = {
   E_LARGE_FIRST: "error.large",
   E_GITHUB_NEEDED: "error.github",
   E_PROFILE_EXISTS: "error.exists",
+  E_HD_URL: "error.hd_url",
+  E_HD_OFFLINE: "error.hd_offline",
+  E_HD_DOWNLOAD: "error.hd_download",
+  E_HD_CHECKSUM: "error.hd_checksum",
+  E_HD_TOO_LARGE: "error.hd_large",
+  E_HD_NONE: "error.hd_none",
+  E_HD_IO: "error.hd_io",
+  E_INTRO_FILE: "error.intro",
 };
 
 /** What to tell the player about an error from Rust. Its raw English is not shown. */

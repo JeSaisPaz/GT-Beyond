@@ -38,6 +38,7 @@ rust/gtts-vm-ffi
 rust/ptr32
 rust/r9
 rust/hdart
+rust/hdtracks
 rust/repo-server
 # How we run our own Workshop server and review mods; the server's test uses backup.sh.
 :(exclude)rust/repo-server/deploy/*.md

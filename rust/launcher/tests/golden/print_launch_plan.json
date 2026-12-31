@@ -26,6 +26,7 @@
     "car_lighting": "original",
     "graphics_card": "",
     "hd_art": true,
+    "hd_tracks": true,
     "hd_textures": "",
     "anisotropy": 1,
     "fps": 0,

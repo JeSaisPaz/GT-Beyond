@@ -14,7 +14,11 @@ import {
   discordPage,
   graphicsCards,
   hdPackPage,
+  hdTracksInfo,
+  hdTracksInstall,
+  hdTracksRemove,
   homeCar,
+  introChannel,
   moveData,
   moveTarget,
   onPadButton,
@@ -31,6 +35,7 @@ import {
   type CoreError,
   type Folder,
   type Options,
+  type HdTracksInfo,
   type CarLighting,
   type TrackDetail,
   type ScreenMode,
@@ -52,6 +57,8 @@ const find = <E extends Element>(selector: string): E => document.querySelector<
 /** Set before anything is shown. */
 let lang: Lang = "en";
 let options: Options;
+/** The HD tracks download and store; null when it cannot be read. */
+let tracks: HdTracksInfo | null = null;
 /** The name of the car on the home screen. */
 let car = "";
 let tab: Tab = (sessionStorage.getItem(TAB) as Tab | null) ?? "display";
@@ -216,6 +223,7 @@ function displayTab(): HTMLElement[] {
       enhancedOnly("options.car_lighting", "options.about.car_lighting", lightings, options.car_lighting, (value) =>
         setOption({ setting: "car_lighting", value }),
       ),
+      tracksField(),
       packField(),
     ),
     section(
@@ -227,6 +235,7 @@ function displayTab(): HTMLElement[] {
         location.reload();
       }),
       carField(),
+      introField(),
       serverField(),
     ),
     section("options.section.help", report, link("options.discord", discordPage), link("options.website", websitePage)),
@@ -319,6 +328,97 @@ function packField(): HTMLElement {
   }
   const credit = button("plain", "options.hd.credit", t(lang, "options.hd.credit"));
   credit.addEventListener("click", () => apply(hdPackPage));
+  box.append(credit);
+  return box;
+}
+
+/** Our own sharper track textures: on or off, size and room, Download or Remove. */
+function tracksField(): HTMLElement {
+  const box = field(
+    "options.hd_tracks",
+    options.enhanced ? "options.about.hd_tracks" : "options.hd_tracks.needs_enhanced",
+    [
+      { value: false, label: t(lang, "options.off") },
+      { value: true, label: t(lang, "options.on") },
+    ],
+    options.hd_tracks ?? true,
+    (value) => setOption({ setting: "hd_tracks", value }),
+    !options.enhanced,
+  );
+  const note = (key: string, vars?: Record<string, string>, bad = false) =>
+    box.append(element("span", bad ? "field-note bad" : "field-note", t(lang, key, vars)));
+  if (!tracks) return box;
+  const size = String(Math.ceil(tracks.size / 1e6));
+  const room = String(Math.ceil(tracks.room / 1e9));
+  if (!tracks.bc7) note("options.hd_tracks.no_bc7", undefined, true);
+  else if (!options.enhanced) note("options.hd_tracks.needs_enhanced");
+  else note("options.hd_tracks.size", { size, room });
+  if (tracks.state === "ready") note("options.hd_tracks.ready");
+  else if (tracks.state === "newer") note("options.hd_tracks.newer");
+  else if (tracks.state === "partly") note("options.hd_tracks.partly");
+  const install = () => {
+    const bar = element("progress");
+    bar.max = 1;
+    const words = element("p", "", t(lang, "home.hd_tracks.downloading"));
+    return apply(async () => {
+      const unlisten = await onProgress(({ done, total }) => (bar.value = total ? done / total : 0));
+      try {
+        await busy(lang, hdTracksInstall(), [words, bar]);
+        return { text: t(lang, "options.hd_tracks.ready") };
+      } catch (error) {
+        if ((error as CoreError).code === "E_CANCELLED") return { text: t(lang, "error.cancelled") };
+        throw error;
+      } finally {
+        unlisten();
+      }
+    });
+  };
+  const offered =
+    tracks.state === "none" || tracks.state === "refused" || tracks.state === "partly" || tracks.state === "downloaded" || tracks.state === "newer";
+  if (tracks.bc7 && options.enhanced && offered) {
+    const download = button("plain", "options.hd_tracks.download", t(lang, "options.hd_tracks.download"));
+    download.addEventListener("click", () => void install());
+    box.append(download);
+  }
+  if (tracks.installed !== null || tracks.state === "ready" || tracks.state === "partly" || tracks.state === "downloaded") {
+    const remove = button("plain", "options.hd_tracks.remove", t(lang, "options.hd_tracks.remove"));
+    remove.addEventListener("click", () =>
+      apply(async () => {
+        await hdTracksRemove();
+        return { text: t(lang, "options.hd_tracks.removed") };
+      }),
+    );
+    box.append(remove);
+  }
+  return box;
+}
+
+/** The intro film: the disc's own, or the player's own mp4/mkv of 1080p or more. */
+function introField(): HTMLElement {
+  const box = element("div", "field");
+  const value = button("field-box", "options.intro", "");
+  const current = options.intro_file ?? "";
+  const name = current.split(/[\\/]/).pop() ?? "";
+  value.append(element("span", "field-value", name || t(lang, "options.intro.disc")), element("span", "arrow"));
+  explain(value, "options.about.intro");
+  value.addEventListener("click", async () => {
+    const choices: Choice<"disc" | "file">[] = [
+      { value: "disc", label: t(lang, "options.intro.disc") },
+      { value: "file", label: name || t(lang, "options.intro.file") },
+    ];
+    const chosen = await dropdown(value, choices, current ? "file" : "disc");
+    if (chosen === null) return;
+    if (chosen === "disc") {
+      if (current) await apply(() => setOption({ setting: "intro_file", value: "" }));
+      return;
+    }
+    const start = current.replace(/[^\\/]*$/, "");
+    const picked = await pickFile({ lang, title: "options.intro.choose", start, video: true });
+    if (picked) await apply(() => setOption({ setting: "intro_file", value: picked.path }));
+  });
+  labelled(box, "options.intro", value);
+  const credit = button("plain", "options.intro.credit", t(lang, "options.intro.credit"));
+  credit.addEventListener("click", () => void apply(() => introChannel()));
   box.append(credit);
   return box;
 }
@@ -621,6 +721,7 @@ async function apply(change: () => Promise<Note | void>): Promise<void> {
   try {
     note = await change();
     options = await optionsInfo();
+    tracks = await hdTracksInfo().catch(() => null);
   } catch (error) {
     note = { text: problem(lang, error), bad: true };
   }
@@ -682,6 +783,7 @@ async function start(): Promise<void> {
   await onPadButton((source) => capturing?.(source));
   try {
     options = await optionsInfo();
+    tracks = await hdTracksInfo().catch(() => null);
   } catch (error) {
     return say(problem(lang, error), true);
   }

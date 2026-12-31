@@ -168,6 +168,46 @@ class Repo(unittest.TestCase):
         found = public_check.check_download(self.root / "usr", self.hashes)
         self.assertEqual([(path, rule) for path, rule, _ in found], [("outside", "link")])
 
+    def test_an_hd_tracks_zip_with_a_disc_picture_or_foreign_file_is_refused(self):
+        def picture(w, h, rgba):
+            row = b"".join(b"\x00" + rgba[y * w * 4:(y + 1) * w * 4] for y in range(h))
+            def chunk(tag, body):
+                return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+            header = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(row)) + chunk(b"IEND", b"")
+
+        base = bytes([i * 17 % 256 for i in range(4 * 4 * 4)])
+        big = bytearray(8 * 8 * 4)
+        for y in range(8):
+            for x in range(8):
+                at = ((y // 2) * 4 + x // 2) * 4
+                big[(y * 8 + x) * 4:(y * 8 + x) * 4 + 4] = base[at:at + 4]
+        other = bytes((i * 7 + 3) % 256 for i in range(8 * 8 * 4))
+        key = public_check.texture_key(base, 4, 4)
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("recipes.tsv", "a\tb\n")
+            z.writestr("drawings/a.svg", "<svg/>")
+            z.writestr("materials/disc.png", picture(8, 8, bytes(big)))
+            z.writestr("materials/exact.png", picture(4, 4, base))
+            z.writestr("materials/ours.png", picture(8, 8, other))
+            z.writestr("evil.txt", "x")
+        self.write({"release/hd-tracks-1.zip": archive.getvalue()})
+        found = public_check.check_hd_tracks_zip(self.root / "release/hd-tracks-1.zip", {key})
+        self.assertEqual({(path, rule) for path, rule, _ in found}, {
+            ("materials/disc.png", "disc-texture"),
+            ("materials/exact.png", "disc-texture"),
+            ("evil.txt", "hd-tracks-file"),
+        })
+        found = public_check.check_download(self.root / "release", self.hashes, keys={key})
+        self.assertEqual({(path.split("!")[-1], rule) for path, rule, _ in found}, {
+            ("materials/disc.png", "disc-texture"),
+            ("materials/exact.png", "disc-texture"),
+            ("evil.txt", "hd-tracks-file"),
+        })
+        found = public_check.check_download(self.root / "release", self.hashes, keys=set())
+        self.assertEqual([(path.split("!")[-1], rule) for path, rule, _ in found], [("evil.txt", "hd-tracks-file")])
+
     def test_a_download_with_a_gpl_library_is_refused(self):
         self.write({"usr/lib/libjbig.so.0": b"x", "usr/lib/libtiff.so.5": b"x"})
         found = public_check.check_download(self.root / "usr", self.hashes)

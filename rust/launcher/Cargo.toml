@@ -35,6 +35,8 @@ workshop-client = { path = "../workshop-client" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 tauri = { version = "=2.13.1", features = [] }
 semver = "1.0.28"
 zstd = { version = "=0.14.5", default-features = false }

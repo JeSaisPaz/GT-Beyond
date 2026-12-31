@@ -82,6 +82,18 @@ impl BuilderCommand {
             log: data.join("logs/build.log"),
         }
     }
+
+    /// `gt-build tracks`: joining HD textures into `<data>/hd-tracks`.
+    pub fn tracks(program: impl Into<PathBuf>, data: &Path) -> Self {
+        let cores = thread::available_parallelism().map_or(1, |n| n.get());
+        Self {
+            program: program.into(),
+            disc: data.join("disc"),
+            out: data.join(crate::hd_tracks::FOLDER),
+            jobs: jobs(cores, free_memory()),
+            log: data.join("logs/tracks.log"),
+        }
+    }
 }
 
 /// The builder shipped beside the launcher.
@@ -278,6 +290,29 @@ fn install_run_files(from: &Path, to: &Path) -> Result<()> {
 /// Run the builder to its end. A cancel of `job` ends it and its compilers (`E_CANCELLED`);
 /// `job` hears the builder's object counts, `on` every message.
 pub fn run_build(cmd: &BuilderCommand, job: &Job, on: &mut dyn FnMut(&BuildMessage)) -> Result<BuildManifest> {
+    let manifest = run_builder(cmd, "build", &[], job, on)?;
+    read_manifest(&cmd.out, &manifest)
+}
+
+/// Join the HD textures of `pack` with the disc into `cmd.out` (`gt-build tracks`), the messages and
+/// progress those of a build.
+pub fn run_tracks(
+    cmd: &BuilderCommand,
+    pack: &Path,
+    job: &Job,
+    on: &mut dyn FnMut(&BuildMessage),
+) -> Result<()> {
+    run_builder(cmd, "tracks", &[("--pack", pack)], job, on).map(drop)
+}
+
+/// `gt-build <subcommand>` with its arguments; returns what `done` named.
+fn run_builder(
+    cmd: &BuilderCommand,
+    subcommand: &str,
+    extra: &[(&str, &Path)],
+    job: &Job,
+    on: &mut dyn FnMut(&BuildMessage),
+) -> Result<String> {
     job.check()?;
     let log_dir = cmd.log.parent().unwrap_or(Path::new("."));
     for dir in [&cmd.out, log_dir] {
@@ -285,7 +320,11 @@ pub fn run_build(cmd: &BuilderCommand, job: &Job, on: &mut dyn FnMut(&BuildMessa
     }
     let log = fs::File::create(&cmd.log).map_err(|e| internal(format!("{}: {e}", cmd.log.display())))?;
     let mut command = Command::new(&cmd.program);
-    command.args(["build", "--disc"]).arg(&cmd.disc).arg("--out").arg(&cmd.out);
+    command.arg(subcommand).arg("--disc").arg(&cmd.disc);
+    for (name, value) in extra {
+        command.arg(name).arg(value);
+    }
+    command.arg("--out").arg(&cmd.out);
     command.args(["--jobs", &cmd.jobs.to_string(), "--protocol", &PROTOCOL.to_string()]);
     // Stdin stays open while the builder runs: should the launcher die, the builder reads
     // end-of-file and ends itself and its compilers.
@@ -354,8 +393,7 @@ pub fn run_build(cmd: &BuilderCommand, job: &Job, on: &mut dyn FnMut(&BuildMessa
     if !status.success() {
         return Err(internal(format!("the builder ended with {status}; see {}", cmd.log.display())));
     }
-    let manifest = done.ok_or_else(|| protocol("the builder ended without 'done'"))?;
-    read_manifest(&cmd.out, &manifest)
+    done.ok_or_else(|| protocol("the builder ended without 'done'"))
 }
 
 /// A car of the show: its picture's key in `art.json`, and what the disc says about it.

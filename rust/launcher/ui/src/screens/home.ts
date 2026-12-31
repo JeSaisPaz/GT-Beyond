@@ -14,6 +14,9 @@ import { loadStrings, localize, t, type Lang } from "../i18n.js";
 import {
   artPicture,
   carPictureUrl,
+  hdTracksInfo,
+  hdTracksInstall,
+  hdTracksRefuse,
   homeCar,
   homeMusic,
   onCarDrawn,
@@ -303,6 +306,55 @@ async function tellTracks(left: TrackProblem[]): Promise<void> {
   await ask(lang, t(lang, "play.tracks"), lines, [{ value: true, key: "close" }]);
 }
 
+/** Offers the HD tracks download after the game is built, unless refused; `No thanks` is remembered. */
+async function offerHdTracks(ticker: Ticker): Promise<void> {
+  const info = await hdTracksInfo().catch(() => null);
+  if (!info || !info.built) return;
+  const offered = info.state === "none" || info.state === "partly" || info.state === "downloaded" || info.state === "newer";
+  if (!offered) return;
+  while (held() || document.querySelector("dialog")) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 500);
+    await promise;
+  }
+  const lines: string[] = [];
+  if (!info.bc7) lines.push(t(lang, "home.hd_tracks.no_bc7"));
+  else {
+    if (info.state === "partly") {
+      const done = Math.floor(((info.bytes ?? 0) * 100) / Math.max(1, info.size));
+      lines.push(t(lang, "home.hd_tracks.partly", { done: String(done) }));
+    }
+    if (info.state === "newer") lines.push(t(lang, "home.hd_tracks.newer"));
+    if (!info.enhanced) lines.push(t(lang, "home.hd_tracks.needs_enhanced"));
+    lines.push(t(lang, "home.hd_tracks.size", { size: String(Math.ceil(info.size / 1e6)), room: String(Math.ceil(info.room / 1e9)) }));
+  }
+  const choices: Choice<"download" | "no" | null>[] = info.bc7
+    ? [
+        { value: "download", key: "home.hd_tracks.download" },
+        { value: "no", key: "home.hd_tracks.no" },
+      ]
+    : [{ value: null, key: "close" }];
+  const answer = await ask<"download" | "no" | null>(lang, t(lang, "home.hd_tracks"), lines, choices);
+  if (info.bc7 && answer === null) return;
+  if (answer === "download") {
+    const words = document.createElement("p");
+    words.textContent = t(lang, "home.hd_tracks.downloading");
+    const bar = document.createElement("progress");
+    bar.max = 1;
+    const unlisten = await onProgress(({ done, total }) => (bar.value = total ? done / total : 0));
+    try {
+      await busy(lang, hdTracksInstall(), [words, bar]);
+      ticker.say(t(lang, "home.hd_tracks.done"));
+    } catch (error) {
+      if ((error as CoreError).code !== "E_CANCELLED") ticker.say(problem(lang, error));
+    } finally {
+      unlisten();
+    }
+    return;
+  }
+  await hdTracksRefuse().catch(() => null);
+}
+
 /** Whether a game is being started: the other tiles, the car and Quit wait for it. */
 const held = (): boolean => find("[data-tiles]").getAttribute("aria-busy") === "true";
 const hold = (on: boolean): void => find("[data-tiles]").setAttribute("aria-busy", String(on));
@@ -429,7 +481,7 @@ async function start(): Promise<void> {
   (from === CAR ? change : buttons[Math.max(0, TILES.findIndex((spec) => spec.id === from))]!).focus();
   ticker.say(t(lang, "home.welcome", { version: info.version }));
   document.body.dataset.ready = "true";
-  void offerNewer(lang, held);
+  void offerNewer(lang, held).then(() => offerHdTracks(ticker));
   await homeMusic();
 }
 

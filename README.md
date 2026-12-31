@@ -24,6 +24,8 @@ Polyphony Digital. Gran Turismo and all car, maker and sponsor names and logos b
   real glass.
 - **HD art:** menus, logos, gauges and text redrawn as vector drawings, as sharp as your screen.
 - **HD textures:** use your own copy of the texture pack by Hanz0. It is not included.
+- **HD tracks:** a free download of our own drawn textures for the game's tracks. Your PC joins them with
+  the textures of your own disc; the download holds no game data.
 - **Controls:** keyboard, Xbox and PlayStation controllers with analogue pedals on R2 and L2, mouse in
   the menus. Everything can be changed in the launcher, most of it in the game too, also during a race.
 - **More pages in the main menu:** a music player with the game's tracks and your own files, a photo mode for
@@ -57,8 +59,9 @@ Polyphony Digital. Gran Turismo and all car, maker and sponsor names and logos b
   container and Debian under Windows). Tested: Windows with an NVIDIA and a built-in AMD card.
 - Playing together (Ad hoc) is not there yet; the game says so.
 - Not every one of the over 800 cars, and not every challenge, has been played to the end.
-- The game's own tracks stay as on the PSP without an HD texture pack. Mod tracks use our own renderer, need
-  the look Enhanced, and are not in the exact PSP look.
+- The game's own tracks stay as on the PSP until the HD tracks download is on (the launcher joins it on your
+  PC from your own disc). Mod tracks use our own renderer, need the look Enhanced, and are not in the exact
+  PSP look.
 - Track authoring is new. Its tutorial with clips comes just after this release.
 - A GTX 1060 was not tested: 9 to 13 ms a picture at 1080p (99 of 100) is an estimate. 99 of 100 under 5 ms was
   measured on an RTX 2070 SUPER.

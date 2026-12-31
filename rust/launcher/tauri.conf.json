@@ -1,6 +1,6 @@
 {
   "productName": "GT Beyond",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "identifier": "io.github.jesaispaz.gtbeyond",
   "build": {
     "frontendDist": "ui/dist"

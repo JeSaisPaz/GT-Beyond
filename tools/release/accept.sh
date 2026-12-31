@@ -72,6 +72,10 @@ key Return
 wait_for 60 "home" at_stage "done"
 sleep 10
 shot 3-home
+# A fresh home after a build asks about the HD tracks download; choose "No thanks".
+key Right
+key Return
+sleep 3
 key Return
 wait_for 120 "game window" has_window '^Gran Turismo$'
 # Start through the logos, the movie and the title until the game writes its first save.

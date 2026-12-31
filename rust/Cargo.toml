@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["carmesh", "carpaint", "carread", "carrender", "gtcar", "gtcore", "workshop-client", "gt-build", "launcher", "sandbox", "discbox", "gttrack", "trackmake", "trackprep"]
+members = ["carmesh", "carpaint", "carread", "carrender", "gtcar", "gtcore", "workshop-client", "gt-build", "launcher", "sandbox", "discbox", "gttrack", "trackmake", "trackprep", "hdart", "hdtracks"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 license = "LicenseRef-MITNC-1.0"
 rust-version = "1.99"
@@ -21,3 +21,5 @@ opt-level = 3
 opt-level = 3
 
 # A faster blur; see its Cargo.toml.
+[patch.crates-io]
+resvg = { path = "../third_party/resvg" }

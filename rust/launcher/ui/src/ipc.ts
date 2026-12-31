@@ -69,9 +69,9 @@ declare global {
 }
 
 /** The folders and disc images in `path`; the home folder for "". */
-/** The folders and the disc images, or with `pack` the zip files, or with `mods` the mod packages. */
-export const listDir = (path: string, pack = false, mods = false): Promise<Listing> =>
-  window.__TAURI__.core.invoke("list_dir", mods ? { path, pack, mods } : { path, pack });
+/** The folders and the disc images, or with `pack` the zip files, with `mods` the mod packages, with `video` mp4/mkv films. */
+export const listDir = (path: string, pack = false, mods = false, video = false): Promise<Listing> =>
+  window.__TAURI__.core.invoke("list_dir", video ? { path, pack, video } : mods ? { path, pack, mods } : { path, pack });
 
 export const checkDisc = (path: string): Promise<DiscCheck> => window.__TAURI__.core.invoke("check_disc", { path });
 
@@ -337,6 +337,10 @@ export interface Options {
   hd_art: boolean;
   /** An HD texture pack, "" for none. */
   hd_textures: string;
+  /** Our own sharper track textures. */
+  hd_tracks: boolean;
+  /** The player's own intro film, "" for the disc's own. */
+  intro_file: string;
   language: Lang;
   controls: Binding[];
   controls_problem: string | null;
@@ -365,7 +369,8 @@ export type Change =
   | { setting: "antialiasing" | "colour_grade" | "bloom" | "vignette"; value: number }
   | { setting: "pad_deadzone" | "steer_sensitivity" | "pedal_full_at"; value: number }
   | { setting: "graphics_card" | "hd_textures"; value: string }
-  | { setting: "hd_art"; value: boolean }
+  | { setting: "hd_art" | "hd_tracks"; value: boolean }
+  | { setting: "intro_file"; value: string }
   | { setting: "track_detail"; value: TrackDetail }
   | { setting: "car_lighting"; value: CarLighting }
   | { setting: "language"; value: Lang };
@@ -384,6 +389,36 @@ export const setOption = (change: Change): Promise<void> => window.__TAURI__.cor
 /** The launcher's own sound, in per cent, heard at once; `keep` stores it. */
 export const setVolumes = (music: number, menu: number, keep: boolean): Promise<void> =>
   window.__TAURI__.core.invoke("set_volumes", { music, menu, keep });
+
+/** HD tracks: what the download and the store are like. */
+export interface HdTracksInfo {
+  state: "none" | "refused" | "partly" | "downloaded" | "ready" | "newer";
+  /** Bytes of a part download that broke off. */
+  bytes?: number;
+  /** The pinned download number, its size and the room joining needs. */
+  number: number;
+  size: number;
+  room: number;
+  /** The pack the store holds, if any. */
+  installed: number | null;
+  enabled: boolean;
+  enhanced: boolean;
+  bc7: boolean;
+  built: boolean;
+}
+
+export const hdTracksInfo = (): Promise<HdTracksInfo> => window.__TAURI__.core.invoke("hd_tracks_info");
+
+/** Downloads (going on from a part) and joins the pinned pack with the disc; `cancelJob` stops it. */
+export const hdTracksInstall = (): Promise<void> => window.__TAURI__.core.invoke("hd_tracks_install");
+
+export const hdTracksRemove = (): Promise<void> => window.__TAURI__.core.invoke("hd_tracks_remove");
+
+/** "No thanks": the home card stays away; Options still offers it. */
+export const hdTracksRefuse = (): Promise<void> => window.__TAURI__.core.invoke("hd_tracks_refuse");
+
+/** The intro film's channel, TheSuperjohn501. */
+export const introChannel = (): Promise<void> => window.__TAURI__.core.invoke("intro_channel");
 
 export const bindControl = (button: string, source: string): Promise<Bound> =>
   window.__TAURI__.core.invoke("bind_control", { button, source });

@@ -22,6 +22,8 @@ export interface PickOptions {
   mods?: boolean;
   /** Shows zip files (a texture pack) instead of disc images. */
   pack?: boolean;
+  /** Shows mp4 and mkv films instead of disc images. */
+  video?: boolean;
 }
 
 export interface Picked {
@@ -39,7 +41,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = ""):
 }
 
 /** Shows the browser; null when closed with circle. */
-export function pickFile({ lang, title, start, folders = false, mods = false, pack = false }: PickOptions): Promise<Picked | null> {
+export function pickFile({ lang, title, start, folders = false, mods = false, pack = false, video = false }: PickOptions): Promise<Picked | null> {
   const dialog = element("dialog", "files panel");
   const header = element("header");
   const heading = element("h2");
@@ -82,7 +84,7 @@ export function pickFile({ lang, title, start, folders = false, mods = false, pa
     const request = ++asked;
     let listing: Listing;
     try {
-      listing = await listDir(path, pack, mods);
+      listing = await listDir(path, pack, mods, video);
     } catch (error) {
       if (request === asked) problem.textContent = errorProblem(lang, error);
       return;

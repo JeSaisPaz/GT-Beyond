@@ -23,7 +23,13 @@ import subprocess
 import sys
 import threading
 import zipfile
+import zlib
 from pathlib import Path
+
+try:
+    from PIL import Image as _PILImage
+except Exception:  # tests and minimal systems use the small built-in decoder
+    _PILImage = None
 
 # SHA-256 of the files of the owner's own disc (hashes only; also used by the mod server).
 KNOWN_HASHES = Path(__file__).resolve().parents[2] / "scan" / "known_hashes.json"
@@ -45,8 +51,8 @@ ALLOW = {
     # Our fonts in the PSP's format, made by tools/fonts/make_pgf.py.
     "game-data": ("runtime/fonts/*.pgf",),
     "game-name": ("runtime/fonts/*.pgf",),
-    # Bytes of a font read as an address.
-    "ip-address": ("tools/fonts/src/*.ttf",),
+    # Bytes of a font, or of a made-up picture in a test oracle, read as an address.
+    "ip-address": ("tools/fonts/src/*.ttf", "rust/hdtracks/tests/join.rs", "tools/hdtracks/tests/test_join.py"),
     # Our own icons and UI pictures. A picture of the PSP screen's size is flagged even here.
     "image": (
         "rust/launcher/icons/*", "rust/launcher/ui/*", "mods/samples/*/icon.png", "mods/samples/*/logo.png", "mods/samples/*/pictures/*.png",
@@ -310,6 +316,169 @@ def known_disc_hashes(known_hashes):
     return set(json.loads(Path(known_hashes).read_text())["hashes"])
 
 
+# ---- HD tracks download (hd-tracks-<n>.zip) -------------------------------------------------------------
+
+HD_TRACKS_FILES = ("recipes.tsv", "library.tsv", "version")
+HD_TRACKS_FOLDERS = ("drawings/", "materials/")
+DEFAULT_TEXTURE_KEYS = Path(__file__).resolve().parents[2] / "work/hdtracks/gv/all_keys.tsv"
+
+
+def texture_key(rgba, width, height):
+    """The game's name for a picture (texture_key of runtime/ge/hdtex.cpp)."""
+    def mix(h, v):
+        h ^= (v + 0x9E3779B97F4A7C15 + (h << 6) + (h >> 2)) & 0xFFFFFFFFFFFFFFFF
+        return (h * 0xFF51AFD7ED558CCD) & 0xFFFFFFFFFFFFFFFF
+    h, at, n = 0xCBF29CE484222325, 0, len(rgba)
+    while at + 8 <= n:
+        h = mix(h, int.from_bytes(rgba[at:at + 8], "little"))
+        at += 8
+    tail = int.from_bytes(bytes(rgba[at:]) + bytes(8 - (n - at)), "little")
+    return f"{width}x{height}-{mix(h, tail ^ n):016x}"
+
+
+def png_rgba(data):
+    """(width, height, RGBA bytes) of an 8-bit PNG, or None."""
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return None
+    width = height = 0
+    type_, depth, colour, chunks = 0, 0, 0, []
+    at = 8
+    while at + 12 <= len(data):
+        n = struct.unpack(">I", data[at:at + 4])[0]
+        tag, body = data[at + 4:at + 8], data[at + 8:at + 8 + n]
+        if len(body) != n:
+            return None
+        at += 12 + n
+        if tag == b"IHDR" and n == 13:
+            width, height, depth, colour = struct.unpack(">IIBB", body[:10])
+        elif tag == b"IDAT":
+            chunks.append(body)
+        elif tag == b"IEND":
+            break
+    channels = {2: 3, 6: 4}.get(colour)
+    if not width or not height or depth != 8 or channels is None or width > 4096 or height > 4096:
+        return None
+    try:
+        raw = zlib.decompress(b"".join(chunks))
+    except zlib.error:
+        return None
+    row = width * channels
+    if len(raw) != (row + 1) * height:
+        return None
+    out = bytearray(width * height * 4)
+    prev = bytearray(row)
+    for y in range(height):
+        line = bytearray(raw[y * (row + 1) + 1:(y + 1) * (row + 1)])
+        kind = raw[y * (row + 1)]
+        if kind > 4:
+            return None
+        for i in range(row):
+            a = line[i - channels] if i >= channels else 0
+            b = prev[i]
+            c = prev[i - channels] if i >= channels else 0
+            if kind == 1:
+                line[i] = (line[i] + a) & 255
+            elif kind == 2:
+                line[i] = (line[i] + b) & 255
+            elif kind == 3:
+                line[i] = (line[i] + ((a + b) >> 1)) & 255
+            elif kind == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        for x in range(width):
+            src = x * channels
+            dst = (y * width + x) * 4
+            if channels == 4:
+                out[dst:dst + 4] = line[src:src + 4]
+            else:
+                out[dst:dst + 3] = line[src:src + 3]
+                out[dst + 3] = 255
+        prev = line
+    return width, height, bytes(out)
+
+
+def shrink_half(width, height, rgba):
+    w, h = max(width // 2, 1), max(height // 2, 1)
+    out = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            for c in range(4):
+                total = 0
+                for dy in (0, 1):
+                    for dx in (0, 1):
+                        sy, sx = min(y * 2 + dy, height - 1), min(x * 2 + dx, width - 1)
+                        total += rgba[(sy * width + sx) * 4 + c]
+                out[(y * w + x) * 4 + c] = (total + 2) // 4
+    return w, h, bytes(out)
+
+
+def load_texture_keys(path):
+    """The keys of the disc's course textures, first column of `hdtracks list`."""
+    keys = set()
+    for line in Path(path).read_text().splitlines():
+        if line.strip():
+            keys.add(line.split("\t")[0])
+    return keys
+
+
+def check_hd_tracks_zip(zip_path, keys):
+    """Findings of the HD tracks download: places outside the five files/folders, and pictures whose
+    key, as it is or shrunk, is a key of the disc."""
+    findings = []
+    sizes = {tuple(int(v) for v in key.split("-")[0].split("x")) for key in keys}
+    try:
+        archive = zipfile.ZipFile(zip_path)
+    except (OSError, zipfile.BadZipFile) as error:
+        return [(str(zip_path), "hd-tracks-file", f"cannot read the zip: {error}")]
+    with archive:
+        for name in sorted(archive.namelist()):
+            if name.endswith("/"):
+                continue
+            if not (name in HD_TRACKS_FILES or any(name.startswith(folder) for folder in HD_TRACKS_FOLDERS)) or ".." in name.split("/") or name.startswith("/"):
+                findings.append((name, "hd-tracks-file", "outside the five places of the HD tracks download"))
+            if keys and name.lower().endswith(".png"):
+                try:
+                    data = archive.read(name)
+                except (OSError, zipfile.BadZipFile):
+                    findings.append((name, "hd-tracks-picture", "cannot read the picture"))
+                    continue
+                if _PILImage is not None:
+                    try:
+                        image = _PILImage.open(io.BytesIO(data)).convert("RGBA")
+                    except Exception:
+                        findings.append((name, "hd-tracks-picture", "not an 8-bit RGB/RGBA PNG"))
+                        continue
+                    width, height, rgba = image.size[0], image.size[1], image.tobytes()
+                else:
+                    picture = png_rgba(data)
+                    if picture is None:
+                        findings.append((name, "hd-tracks-picture", "not an 8-bit RGB/RGBA PNG"))
+                        continue
+                    width, height, rgba = picture
+                if _PILImage is None and max(width, height) > 512:
+                    findings.append((name, "hd-tracks-picture", "too large to check without Pillow"))
+                    continue
+                hits = []
+                while True:
+                    if (width, height) in sizes:
+                        key = texture_key(rgba, width, height)
+                        if key in keys:
+                            hits.append(key)
+                            break
+                    if width == 1 and height == 1:
+                        break
+                    if _PILImage is not None and max(width, height) > 512:
+                        size = (max(width // 2, 1), max(height // 2, 1))
+                        image = _PILImage.merge("RGBA", [band.resize(size, _PILImage.Resampling.BOX) for band in image.split()])
+                        width, height, rgba = image.size[0], image.size[1], image.tobytes()
+                    else:
+                        width, height, rgba = shrink_half(width, height, rgba)
+                if hits:
+                    findings.append((name, "disc-texture", f"a texture of the disc: {hits[0]}"))
+    return findings
+
+
 def check(repo, history=False, known_hashes=KNOWN_HASHES):
     """Sorted (path, rule, message) findings of the repository."""
     known = known_disc_hashes(known_hashes)
@@ -322,9 +491,11 @@ def check(repo, history=False, known_hashes=KNOWN_HASHES):
     return sorted(findings)
 
 
-def check_download(folder, known_hashes=KNOWN_HASHES):
+def check_download(folder, known_hashes=KNOWN_HASHES, keys=None):
     """Sorted (path, rule, message) findings of every file under `folder`."""
     known = known_disc_hashes(known_hashes)
+    if keys is None and DEFAULT_TEXTURE_KEYS.is_file():
+        keys = load_texture_keys(DEFAULT_TEXTURE_KEYS)
     findings = []
     for file in sorted(Path(folder).rglob("*")):
         # What a link inside leads to is looked at in its own place.
@@ -335,6 +506,9 @@ def check_download(folder, known_hashes=KNOWN_HASHES):
             path = file.relative_to(folder).as_posix()
             if any(fnmatch.fnmatchcase(file.name, pattern) for pattern in GPL_LIBRARIES):
                 findings.append((path, "gpl-library", "a GPL library"))
+            if fnmatch.fnmatchcase(file.name, "hd-tracks-*.zip"):
+                findings += [(f"{path}!{name}", rule, message) for name, rule, message in check_hd_tracks_zip(file, keys or set())]
+                continue
             ours = any(fnmatch.fnmatchcase(path, pattern) for pattern in _OURS)
             parts, allow = [(path, data)], DOWNLOAD_ALLOW
             if any(fnmatch.fnmatchcase(path, pattern) for pattern in DOWNLOAD_ARCHIVES) and zipfile.is_zipfile(file):
@@ -355,8 +529,18 @@ def main(argv=None):
     parser.add_argument("--history", action="store_true", help="check every commit, not only the tracked files")
     parser.add_argument("--repo", default=".", help="repository to check (default: the current folder)")
     parser.add_argument("--download", metavar="DIR", help="check every file of an unpacked download instead")
+    parser.add_argument("--hd-tracks", metavar="ZIP", help="check an hd-tracks-<n>.zip download")
+    parser.add_argument("--keys", metavar="TSV", help="disc texture keys (hdtracks list output) for --hd-tracks/--download")
     args = parser.parse_args(argv)
-    findings = check_download(args.download) if args.download else check(args.repo, args.history)
+    if args.hd_tracks:
+        keys_path = Path(args.keys) if args.keys else DEFAULT_TEXTURE_KEYS
+        if not keys_path.is_file():
+            print(f"public_check: no disc texture keys at {keys_path} (pass --keys)", file=sys.stderr)
+            return 2
+        findings = check_hd_tracks_zip(Path(args.hd_tracks), load_texture_keys(keys_path))
+    else:
+        keys = load_texture_keys(args.keys) if args.keys else None
+        findings = check_download(args.download, keys=keys) if args.download else check(args.repo, args.history)
     for path, rule, message in findings:
         print(f"{path}: [{rule}] {message}")
     rules = collections.Counter(rule for _, rule, _ in findings)

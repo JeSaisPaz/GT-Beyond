@@ -33,6 +33,8 @@ const DRIVES: &str = "drives:";
 const IMAGE_EXTENSIONS: [&str; 4] = ["iso", "cso", "chd", "pbp"];
 /// What "Install a mod file" shows.
 const MOD_EXTENSIONS: [&str; 1] = ["gtmod"];
+/// What the intro film picker shows.
+const VIDEO_EXTENSIONS: [&str; 2] = ["mp4", "mkv"];
 
 /// The job in hand.
 #[derive(Default)]
@@ -175,10 +177,11 @@ pub fn reopen_data(app: AppHandle, anew: bool) -> Result<(), CoreError> {
 /// The folders and disc images in `path` (the home folder for ""), "up" first; zip files with
 /// `pack` and mod packages with `mods` take the images' place.
 #[tauri::command]
-pub async fn list_dir(path: String, pack: bool, mods: Option<bool>) -> Result<Listing, CoreError> {
-    let extensions: &[&str] = match (pack, mods) {
-        (true, _) => &["zip"],
-        (_, Some(true)) => &MOD_EXTENSIONS,
+pub async fn list_dir(path: String, pack: bool, mods: Option<bool>, video: Option<bool>) -> Result<Listing, CoreError> {
+    let extensions: &[&str] = match (pack, mods, video) {
+        (true, _, _) => &["zip"],
+        (_, Some(true), _) => &MOD_EXTENSIONS,
+        (_, _, Some(true)) => &VIDEO_EXTENSIONS,
         _ => &IMAGE_EXTENSIONS,
     };
     tauri::async_runtime::spawn_blocking(move || list(&path, extensions))

@@ -13,6 +13,9 @@ rust/carread
 rust/carrender
 rust/discbox
 rust/gt-build
+rust/hdtracks
+rust/hdart
+third_party/resvg
 rust/gtcar
 rust/gtcore
 rust/gttrack

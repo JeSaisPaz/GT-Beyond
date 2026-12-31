@@ -2,6 +2,7 @@
 //! stay free of the window toolkit.
 
 pub mod cars;
+pub mod hd_tracks;
 pub mod learn;
 pub mod mods;
 pub mod options;

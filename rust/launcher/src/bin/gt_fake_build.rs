@@ -22,6 +22,29 @@ fn main() {
             say("gt-fake-build 1.0.0");
         }
         Some("--compiler") => sleep_for_ever(),
+        Some("tracks") => {
+            let (Some(disc), Some(out)) = (value("--disc"), value("--out")) else { exit(2) };
+            let (disc, out) = (Path::new(disc), Path::new(out));
+            let scenario = fs::read_to_string(disc.join("fake.txt")).unwrap_or_default();
+            let marker = out.join("eof");
+            thread::spawn(move || {
+                let _ = io::copy(&mut io::stdin(), &mut io::sink());
+                let _ = fs::write(marker, "");
+                end_tree();
+            });
+            say(r#"{"type":"hello","protocol":1,"builder":"gt-fake-build","version":"1.0.0","launch_contract":1}"#);
+            say(r#"{"type":"phase","id":"join"}"#);
+            if scenario == "tracks-error" {
+                say(r#"{"type":"error","code":"E_TRACK_INPUT","message":"pack is broken"}"#);
+                exit(1);
+            }
+            say(r#"{"type":"progress","fraction":0.5,"done":1,"total":2}"#);
+            fs::create_dir_all(out.join("t")).unwrap();
+            fs::write(out.join("t/0123456789abcdef0123456789abcdef.gtt"), b"GTHT").unwrap();
+            fs::write(out.join("index.tsv"), "1\t1\nkey\tabc\tfile\n").unwrap();
+            say(r#"{"type":"progress","fraction":1.0,"done":2,"total":2}"#);
+            say(r#"{"type":"done","manifest":""}"#);
+        }
         Some("build") => {
             let (Some(disc), Some(out)) = (value("--disc"), value("--out")) else { exit(2) };
             let (disc, out) = (Path::new(disc), Path::new(out));
