@@ -142,6 +142,24 @@ pub fn refuse(data: &Path) -> Result<()> {
     fs::write(&marker, format!("{}\n", PACK.number)).map_err(|e| io_error(&marker, e))
 }
 
+/// Where GitHub sends a release asset: its own file hosts, once.
+const DOWNLOAD_HOSTS: [&str; 2] = ["release-assets.githubusercontent.com", "objects.githubusercontent.com"];
+
+/// Whether a redirect from `from` may go on to `to`: one of GitHub's file hosts, or plain HTTP to
+/// 127.0.0.1 for tests. An address with a user part or a `..` path is never taken.
+fn is_download_address(from: &str, to: &str) -> bool {
+    let Ok(uri) = to.parse::<ureq::http::Uri>() else { return false };
+    let Some(authority) = uri.authority() else { return false };
+    if authority.as_str().contains('@') || uri.path().split('/').any(|part| part == "..") {
+        return false;
+    }
+    let loopback = uri.scheme_str() == Some("http")
+        && uri.host() == Some("127.0.0.1")
+        && from.parse::<ureq::http::Uri>().is_ok_and(|u| u.host() == Some("127.0.0.1"));
+    let github = uri.scheme_str() == Some("https") && uri.host().is_some_and(|host| DOWNLOAD_HOSTS.contains(&host));
+    loopback || github
+}
+
 /// HTTPS only; plain HTTP is allowed to 127.0.0.1 alone, for tests.
 fn agent_for(url: &str) -> Result<ureq::Agent> {
     let bad = || CoreError::new(E_HD_URL, format!("the HD tracks download must be an https:// address, not '{url}'"));
@@ -177,6 +195,17 @@ enum Piece {
     Data(Vec<u8>),
     End,
     Failed(String),
+    /// A redirect that does not go where GitHub sends its files.
+    Refused(String),
+}
+
+/// One GET to `url`, continuing at `from` when asked.
+fn ask(agent: &ureq::Agent, url: &str, from: u64) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let mut request = agent.get(url);
+    if from > 0 {
+        request = request.header("range", format!("bytes={from}-"));
+    }
+    request.call()
 }
 
 /// Whether an error leaves the part for the next try.
@@ -192,16 +221,26 @@ fn fetch(
     pin: &Pin,
     job: &Job,
 ) -> Result<()> {
-    let mut request = agent.get(url);
-    if from > 0 {
-        request = request.header("range", format!("bytes={from}-"));
-    }
+    let url = url.to_string();
+    let agent = agent.clone();
     let (send, receive) = mpsc::sync_channel::<Piece>(4);
     std::thread::spawn(move || {
-        let mut response = match request.call() {
+        let mut response = match ask(&agent, &url, from) {
             Ok(response) => response,
             Err(e) => return drop(send.send(Piece::Failed(e.to_string()))),
         };
+        // GitHub sends a release asset on to its file hosts, once; anywhere else is refused.
+        if response.status().is_redirection() {
+            let to = response.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            if !is_download_address(&url, &to) {
+                return drop(send.send(Piece::Refused("the download was sent to an address not accepted".into())));
+            }
+            drop(response);
+            response = match ask(&agent, &to, from) {
+                Ok(response) => response,
+                Err(e) => return drop(send.send(Piece::Failed(e.to_string()))),
+            };
+        }
         let status = response.status().as_u16();
         let goes_on = response
             .headers()
@@ -260,6 +299,7 @@ fn fetch(
                 job.check()?;
                 return Err(CoreError::new(E_HD_OFFLINE, format!("cannot reach the download: {e}")));
             }
+            Ok(Piece::Refused(why)) => return Err(CoreError::new(E_HD_DOWNLOAD, why)),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 job.check()?;

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use gtcore::job::Job;
-use launcher::hd_tracks::{self, E_HD_CHECKSUM, E_HD_OFFLINE, E_HD_TOO_LARGE, E_HD_URL, PACK, Pin, State};
+use launcher::hd_tracks::{self, E_HD_CHECKSUM, E_HD_DOWNLOAD, E_HD_OFFLINE, E_HD_TOO_LARGE, E_HD_URL, PACK, Pin, State};
 use launcher::intro::{self, E_INTRO_FILE, Intro};
 
 fn data(name: &str) -> PathBuf {
@@ -29,6 +29,8 @@ enum Mode {
     Wrong(Vec<u8>),
     /// Sends more than pinned.
     Oversize(Vec<u8>),
+    /// Sends a 302 to this address, as GitHub does to its file hosts.
+    Redirect(String),
 }
 
 fn serve(body: Vec<u8>, mode: Mode) -> (String, Arc<Mutex<Vec<String>>>) {
@@ -65,6 +67,7 @@ fn serve(body: Vec<u8>, mode: Mode) -> (String, Arc<Mutex<Vec<String>>>) {
                 (Mode::Wrong(other), _) => ("200 OK".into(), String::new(), other.clone()),
                 (Mode::Oversize(big), _) => ("200 OK".into(), String::new(), big.clone()),
                 (Mode::IgnoreRange, _) => ("200 OK".into(), String::new(), body.clone()),
+                (Mode::Redirect(to), _) => ("302 Found", format!("Location: {to}\r\n"), Vec::new()),
                 (_, Some(at)) if at < body.len() => (
                     "206 Partial Content",
                     format!("Content-Range: bytes {at}-{}/{}\r\n", body.len() - 1, body.len()),
@@ -117,6 +120,38 @@ fn it_goes_on_where_it_stopped() {
     let got = hd_tracks::download(&pin, &dir, &job).unwrap();
     assert_eq!(fs::read(&got).unwrap(), body);
     assert!(seen.lock().unwrap()[0].to_ascii_lowercase().contains("range: bytes=300-"));
+}
+
+#[test]
+fn a_redirect_to_a_file_host_goes_on_with_the_range() {
+    let dir = data("redirect");
+    let body = some_bytes(4000, 7);
+    let digest = gtcore::sha256_hex(&body);
+    let (real, real_seen) = serve(body.clone(), Mode::Normal);
+    let (front, _) = serve(body.clone(), Mode::Redirect(real.clone()));
+    let folder = dir.join(hd_tracks::FOLDER);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(format!("download-{}.zip.part", PACK.number)), &body[..300]).unwrap();
+    let pin = Pin { number: PACK.number, url: &front, bytes: body.len() as u64, sha256: &digest, room: 0 };
+    let got = hd_tracks::download(&pin, &dir, &Job::default()).unwrap();
+    assert_eq!(fs::read(&got).unwrap(), body);
+    assert_eq!(hd_tracks::state(&dir), State::Downloaded);
+    let seen = real_seen.lock().unwrap();
+    assert!(seen[0].to_ascii_lowercase().contains("range: bytes=300-"), "{}", seen[0]);
+}
+
+#[test]
+fn a_redirect_somewhere_else_is_refused() {
+    let dir = data("redirect-elsewhere");
+    let body = some_bytes(900, 8);
+    let digest = gtcore::sha256_hex(&body);
+    let (front, _) = serve(body.clone(), Mode::Redirect("https://elsewhere.example/hd-tracks-1.zip".into()));
+    let pin = Pin { number: PACK.number, url: &front, bytes: body.len() as u64, sha256: &digest, room: 0 };
+    let error = hd_tracks::download(&pin, &dir, &Job::default()).unwrap_err();
+    assert_eq!(error.code, E_HD_DOWNLOAD);
+    let folder = dir.join(hd_tracks::FOLDER);
+    assert!(!folder.join(format!("download-{}.zip.part", PACK.number)).exists());
+    assert_eq!(hd_tracks::state(&dir), State::None);
 }
 
 #[test]

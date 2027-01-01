@@ -45,6 +45,7 @@ rust/repo-server
 :(exclude)rust/repo-server/deploy/*review*
 :(exclude)rust/repo-server/deploy/*.yml
 :(exclude)rust/repo-server/deploy/install.sh
+:(exclude)rust/repo-server/tests/install.rs
 :(exclude)rust/repo-server/deploy/env.example
 :(exclude)rust/repo-server/deploy/*.service
 :(exclude)rust/repo-server/deploy/*.timer
