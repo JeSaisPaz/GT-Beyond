@@ -42,7 +42,7 @@ import {
   type Source,
 } from "../ipc.js";
 import { scancodeName, sourceLabel } from "../keys.js";
-import { dispatch, pushScope, sound, startNav, type NavEvent } from "../nav.js";
+import { dispatch, pushScope, sound, startNav } from "../nav.js";
 
 const TABS = ["display", "sound", "controls", "folders"] as const;
 type Tab = (typeof TABS)[number];
@@ -474,7 +474,7 @@ function pspName(name: string): HTMLElement {
 
 function chips(sources: Source[]): HTMLElement[] {
   if (!sources.length) return [element("span", "none", "—")];
-  return sources.map((source) => element("span", source.fixed ? "chip fixed" : "chip", sourceLabel(source.name)));
+  return sources.map((source) => element("span", "chip", sourceLabel(source.name)));
 }
 
 /** One cell of the controls table: press, then press the key or pad button for it. */
@@ -497,7 +497,6 @@ function cell(binding: Binding, device: "keys" | "pads"): HTMLButtonElement {
     await apply(async () => {
       const bound = await bindControl(binding.button, source);
       const name = sourceLabel(source);
-      if (bound.result === "fixed") return { text: t(lang, "options.controls.fixed", { source: name }), bad: true };
       if (bound.result === "unknown") return { text: t(lang, "options.controls.unknown"), bad: true };
       if (!bound.lost.length) return { text: t(lang, "options.controls.set", { source: name }) };
       return { text: t(lang, "options.controls.taken", { source: name, buttons: bound.lost.map(pspText).join(", ") }), bad: true };
@@ -506,43 +505,43 @@ function cell(binding: Binding, device: "keys" | "pads"): HTMLButtonElement {
   return made;
 }
 
-/** Waits for one key or pad button; null when given up (Esc, circle, a click elsewhere). */
+/** Waits for one key or pad button; null when the Cancel action is chosen. */
 function capture(device: "keys" | "pads"): Promise<string | null> {
   const { promise, resolve } = Promise.withResolvers<string | null>();
   const windows = navigator.platform.startsWith("Win");
+  const footer = find("[data-hints]").parentElement!;
+  const cancel = button("small", "options.controls.cancel", t(lang, "options.controls.cancel"));
+  cancel.dataset.captureCancel = "";
+  footer.insertBefore(cancel, find("[data-done]"));
   const pop = pushScope({
     root: find("[data-panel]"),
-    // Every button belongs to the capture; circle gives it up.
-    handle: (nav: NavEvent) => {
-      if (nav === "back") done(null);
-      return true;
-    },
+    // Every button belongs to the capture.
+    handle: () => true,
   });
   function key(event: KeyboardEvent): void {
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return;
-    if (event.code === "Escape") return done(null);
     if (device === "keys") done(scancodeName(event.code, windows) ?? event.code);
   }
-  function elsewhere(event: MouseEvent): void {
+  function click(event: MouseEvent): void {
     event.preventDefault();
     event.stopPropagation();
-    done(null);
+    if (cancel.contains(event.target as Node)) done(null);
   }
   function done(source: string | null): void {
     capturing = null;
     pop();
+    cancel.remove();
     window.removeEventListener("keydown", key, true);
-    window.removeEventListener("click", elsewhere, true);
+    document.removeEventListener("click", click, true);
     if (device === "pads") void capturePad(false);
     resolve(source);
   }
   window.addEventListener("keydown", key, true);
-  window.addEventListener("click", elsewhere, true);
+  document.addEventListener("click", click, true);
   if (device === "pads") {
-    // Circle on a pad gives up: it drives the menus anyway.
-    capturing = (source) => done(source === "PadB" ? null : source);
+    capturing = (source) => done(source);
     void capturePad(true);
   }
   return promise;

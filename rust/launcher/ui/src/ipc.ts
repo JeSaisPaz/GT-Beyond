@@ -294,8 +294,6 @@ export const onPad = (handler: (name: string) => void): Promise<() => void> =>
 
 export interface Source {
   name: string;
-  /** A menu key: it stays where it is. */
-  fixed: boolean;
 }
 
 export interface Binding {
@@ -375,7 +373,7 @@ export type Change =
   | { setting: "car_lighting"; value: CarLighting }
   | { setting: "language"; value: Lang };
 
-export type Bound = { result: "set"; lost: string[] } | { result: "fixed" } | { result: "unknown" };
+export type Bound = { result: "set"; lost: string[] } | { result: "unknown" };
 
 export type Folder = "data" | "disc" | "saves" | "converted";
 

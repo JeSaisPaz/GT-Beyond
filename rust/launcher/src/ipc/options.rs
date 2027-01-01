@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gtcore::CoreError;
 use gtcore::art::Lang;
-use gtcore::controls::{BUTTONS, Bindings, is_fixed, read_controls, write_controls};
+use gtcore::controls::{BUTTONS, Bindings, read_controls, write_controls};
 use gtcore::job::Job;
 use gtcore::settings::{CarLighting, RendererMode, ScreenMode, Settings, TrackDetail};
 use launcher::disc_images;
@@ -32,8 +32,6 @@ const E_MOVE_FORCED: &str = "E_MOVE_FORCED";
 #[derive(Serialize)]
 pub struct Source {
     name: String,
-    /// A menu key: it stays where it is.
-    fixed: bool,
 }
 
 #[derive(Serialize)]
@@ -124,8 +122,6 @@ pub enum Change {
 pub enum Bound {
     /// `lost` are the buttons that had it before.
     Set { lost: Vec<&'static str> },
-    /// The source drives the menus.
-    Fixed,
     /// The game has no name for it.
     Unknown,
 }
@@ -152,7 +148,7 @@ fn binding(bindings: &Bindings, button: &'static str) -> Binding {
     let (pads, keys) = bindings
         .get(button)
         .iter()
-        .map(|name| Source { name: name.clone(), fixed: is_fixed(name) })
+        .map(|name| Source { name: name.clone() })
         .partition(|source| source.name.starts_with("Pad"));
     Binding { button, keys, pads }
 }
@@ -284,9 +280,6 @@ pub fn set_volumes(launcher: State<'_, Launcher>, music: u8, menu: u8, keep: boo
 pub fn bind_control(launcher: State<'_, Launcher>, button: String, source: String) -> Result<Bound, CoreError> {
     let data = data_dir()?;
     launcher.with(&data, |state| {
-        if is_fixed(&source) {
-            return Ok(Bound::Fixed);
-        }
         let path = controls_path(&data, &state.settings);
         let mut bindings = read_controls(&path)?;
         let Ok(lost) = bindings.bind(&button, &source) else { return Ok(Bound::Unknown) };

@@ -42,7 +42,7 @@ const heard: Record<string, (event: { payload: string }) => void> = {};
 const globals: Record<string, unknown> = {
   window,
   document,
-  navigator: { languages: ["en"] },
+  navigator: { languages: ["en"], platform: "Linux x86_64" },
   location: { replace: (to: string) => went.push(to), search: "" },
   sessionStorage: new window.Storage(),
   localStorage: new window.Storage(),
@@ -1104,6 +1104,49 @@ test("options fields are named; the graphics cards are looked for once; a second
   await tap('[data-kind="here"]');
   await tap('dialog [data-key="options.move.yes"]');
   assert.equal(text("[data-message]"), t("en", "options.move.busy"));
+});
+
+test("controls capture takes every key and pad button and cancels only from the Cancel action", async () => {
+  Object.assign(document, { fonts: { ready: Promise.resolve() } });
+  const controls = [
+    { button: "cross", keys: [{ name: "Return" }, { name: "Z" }], pads: [{ name: "PadA" }] },
+    { button: "square", keys: [{ name: "A" }], pads: [{ name: "PadX" }] },
+  ];
+  answers = {
+    options_info: () => ({
+      enhanced: true, hd_textures: "", language: "en", server: "", controls, controls_problem: null,
+      music_volume: 100, menu_volume: 100, graphics_card: "", data: "/d", disc: "/d/disc", saves: "/d/saves", converted: "/d/converted",
+      converted_mb: 0, movable: true, pad_deadzone: 20, steer_sensitivity: 100, pedal_full_at: 100, mouse_menu: true,
+    }),
+    home_car: () => ({ code: "a_1", name: "Honda NSX '91", maker: "Honda", drawn: true }),
+    bind_control: () => ({ result: "set", lost: [] }),
+    capture_pad: () => undefined,
+  };
+  sessionStorage.clear();
+  await open("options", "?capture");
+  await tap('[data-tab="controls"]');
+
+  await tap('[data-id="bind.cross.keys"]');
+  assert.ok(document.querySelector("[data-capture-cancel]"), "capture waiting for a key");
+  (window.dispatchEvent as (event: unknown) => void)(new window.KeyboardEvent("keydown", { code: "Escape", key: "Escape", bubbles: true, cancelable: true }));
+  await settle();
+  assert.deepEqual(called("bind_control").at(-1), { button: "cross", source: "Escape" });
+
+  await tap('[data-id="bind.cross.pads"]');
+  assert.deepEqual(called("capture_pad").at(-1), { on: true });
+  heard["pad-button"]!({ payload: "PadB" });
+  await settle();
+  assert.deepEqual(called("bind_control").at(-1), { button: "cross", source: "PadB" });
+  assert.deepEqual(called("capture_pad").at(-1), { on: false });
+
+  await tap('[data-id="bind.cross.keys"]');
+  assert.ok(document.querySelector("[data-capture-cancel]"));
+  await tap('[data-tab="sound"]');
+  assert.ok(document.querySelector("[data-capture-cancel]"), "a stray click does not cancel");
+  assert.equal(called("bind_control").length, 2);
+  await tap('[data-capture-cancel]');
+  assert.equal(document.querySelector("[data-capture-cancel]"), null);
+  assert.equal(called("bind_control").length, 2);
 });
 
 test("a slow folder does not take over the browser again", async () => {
