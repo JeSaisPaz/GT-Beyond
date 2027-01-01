@@ -1,15 +1,15 @@
 {
-  "version": "0.8.0",
-  "notes": "GT Beyond 0.8.0, public beta\nGran Turismo PSP as a native PC game for Windows and Linux. You need your own disc (EU, UCES01245,\nversion 2.00) as an .iso. No game data is included. A free fan project, not affiliated with Sony\nInteractive Entertainment or Polyphony Digital.\nInstall: Windows: run the setup; it is not signed, so choose \"More info\", \"Run anyway\". Linux: make",
-  "pub_date": "2026-12-31T20:58:09Z",
+  "version": "0.8.1",
+  "notes": "GT Beyond 0.8.1, public beta\nGran Turismo PSP as a native PC game for Windows and Linux. You need your own disc (EU, UCES01245,\nversion 2.00) as an .iso. No game data is included. A free fan project, not affiliated with Sony\nInteractive Entertainment or Polyphony Digital.\nInstall: Windows: run the setup; it is not signed, so choose \"More info\", \"Run anyway\". Linux: make",
+  "pub_date": "2027-01-01T13:39:43Z",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://github.com/JeSaisPaz/GT-Beyond/releases/download/v0.8.0/GT-Beyond_0.8.0_x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSZTZIRHRzOWhYc2lGVmxDZmJZbGxyR05sM0RqV3NrSy9pMVhVUUM3U0N4bC93MUQySGZrZmgvQWM1SlBDS0E1RC91RnhCSXloRkxFYlJPMXpYR0owTHFWSmdtUTQ1RkFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzUwNjkwCWZpbGU6R1QgQmV5b25kXzAuOC4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjguMApiYUlTYkk1elFrdW5KQWRIbElNTzlSQWhVK21FNlhuaUkwYmliNDVoVkMwcThtMjdEaGM3L28wSlZhL2FyL09PQ3hCWEYrR2F5ajlQajFYR2Q0UUdCZz09Cg=="
+      "url": "https://github.com/JeSaisPaz/GT-Beyond/releases/download/v0.8.1/GT-Beyond_0.8.1_x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSZTZIRHRzOWhYc3BYa1o3L1AycUhINHVBUWZWaGF0eWkydHduSU1pUUNIbTkvbzVhbDNuSEV5ZWlubHVudHYxcUpjMGtqTFRzTE9XZXI4ZFhROHNNbUYzVkNuN0FseVFJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODEwNzgzCWZpbGU6R1QtQmV5b25kXzAuOC4xX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjguMQphMXN2eDZRUXV3aGJEOHkzME1lR0xYV2puVFE1WUsxNTVieG9YMW1qSndpYXhNcmU4WXg4aURwRHRwNkRXS2M1U1NyYjEvR2ZMaEVXRkRTd2g1VURCdz09Cg=="
     },
     "linux-x86_64": {
-      "url": "https://github.com/JeSaisPaz/GT-Beyond/releases/download/v0.8.0/GT-Beyond_0.8.0_amd64.AppImage",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSZTZIRHRzOWhYc3R4Ty91cFE2aWtBWUlUVkhKdGh2VG52N3lvM3hQWXJQdGpXSDE3MVpnN29Ybmh1MWtvT2ZlcUNFUDdiT2VURmF6TjhBeWE2ZkhYNEFEdzUzREVteXcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzUwNjkwCWZpbGU6R1QgQmV5b25kXzAuOC4wX2FtZDY0LkFwcEltYWdlCXZlcnNpb246MC44LjAKdjVqdmo0NWo4Z3ExZllKU1JqY1B4bzg5Q015dlZ0ZlRBUHpOYXBqQzNYL00vaG1MNHBqbHlBbWlMdEpJMGdFb3FSbGl2UjhQY0drTTZiMm0va0hqRFE9PQo="
+      "url": "https://github.com/JeSaisPaz/GT-Beyond/releases/download/v0.8.1/GT-Beyond_0.8.1_amd64.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSZTZIRHRzOWhYc2d6SmtjdzJQZEwyQ3FhNE9JV29SUmxwWTJjd05yeEVvMmVxZ1JUQmkwY2NUWWtOSTkzM3VIeDVMLytxbjAyMW5MOWcvRy9ZdHB4a2F5RzRVV2hsQ3dFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4ODEwNzgzCWZpbGU6R1QtQmV5b25kXzAuOC4xX2FtZDY0LkFwcEltYWdlCXZlcnNpb246MC44LjEKbjlvUmNOSkFDZTdYMDZhcXpkK0hpY3FjRjQxRnJvUklsNzNhQS93a2ZJWHNzeU1NeWV4cWcvaDF2emprMEdYNVhsOW9qL0NMUWxrenNpS0xHeUlrQUE9PQo="
     }
   }
 }
