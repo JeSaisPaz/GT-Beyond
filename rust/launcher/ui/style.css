@@ -112,7 +112,12 @@ progress::-webkit-progress-value { background: var(--choice); }
 
 /* While the game is built: the disc's cars, one after the other, each on the tray. The picture's row
    gives way in a small window. */
-.stage .show { justify-self: center; align-items: center; width: min(44rem, 100%); height: 100%; gap: 0.6rem; justify-content: center; text-align: center; }
+.stage .show { justify-self: center; align-items: center; width: min(44rem, 100%); height: 100%; gap: 0.6rem; text-align: center;
+  /* The panel is as high as the window and its rows cannot shrink, so words longer than it is high would
+     be cut off at both ends. `safe` keeps the first line reachable, and what does not fit scrolls. */
+  justify-content: center;
+  justify-content: safe center;
+  overflow-y: auto; }
 .show > * { flex-shrink: 0; }
 .show > .show-picture {
   flex: 1 1 11rem;

@@ -62,6 +62,23 @@ fn time_left_is_shown_after_two_percent() {
     assert_eq!(eta(1.5, minute), None);
 }
 
+/// A status line longer than the window is high: the launcher keeps it whole; showing it is the window's business.
+#[test]
+fn a_long_phase_is_told_whole() {
+    let data = data("long-phase", "long-phase");
+    let (result, seen) = build(&data);
+    result.unwrap();
+    let phases: Vec<&str> = seen
+        .iter()
+        .filter_map(|m| match m {
+            BuildMessage::Phase { id } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let expected = "still building ".repeat(48);
+    assert!(phases.contains(&expected.as_str()), "no word is cut off on the way: {phases:?}");
+}
+
 #[test]
 fn a_good_build_reports_progress_and_returns_its_manifest() {
     let data = data("ok", "");

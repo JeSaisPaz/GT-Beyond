@@ -111,6 +111,8 @@ fn build(scenario: &str, out: &Path) -> io::Result<()> {
             exit(1);
         }
         "garbage" => say("compiling..."),
+        // A status line longer than the window that shows it.
+        "long-phase" => say(&format!(r#"{{"type":"phase","id":"{}"}}"#, "still building ".repeat(48))),
         _ => {}
     }
     say(r#"{"type":"progress","fraction":0.5,"done":1,"total":2}"#);

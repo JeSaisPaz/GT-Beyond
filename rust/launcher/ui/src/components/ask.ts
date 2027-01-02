@@ -2,7 +2,7 @@
 // for work that can be cancelled.
 
 import { t, type Lang } from "../i18n.js";
-import { answerPermission, cancelJob, updatePage, type PermissionPrompt, type Widening } from "../ipc.js";
+import { answerPermission, cancelJob, onProgress, updatePage, type PermissionPrompt, type Widening } from "../ipc.js";
 import { pushScope } from "../nav.js";
 import { areaWords, bullets } from "./areas.js";
 
@@ -155,6 +155,22 @@ export async function busy<T>(lang: Lang, work: Promise<T>, content: HTMLElement
     return await work;
   } finally {
     dialog.close();
+  }
+}
+
+/**
+ * `busy` with a bar of how far a download is (`job-progress`, bytes done of total); Cancel stops it.
+ * Where the total is not told, the bar stays empty rather than guessing.
+ */
+export async function downloading<T>(lang: Lang, work: Promise<T>): Promise<T> {
+  const bar = document.createElement("progress");
+  bar.max = 1;
+  bar.value = 0;
+  const unlisten = await onProgress(({ done, total }) => (bar.value = total ? done / total : 0));
+  try {
+    return await busy(lang, work, [bar]);
+  } finally {
+    unlisten();
   }
 }
 

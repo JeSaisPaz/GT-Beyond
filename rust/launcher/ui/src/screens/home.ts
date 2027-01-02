@@ -3,7 +3,7 @@
 // other pictures are ours.
 
 import { hints } from "../components/hints.js";
-import { ask, askPermission, askWider, busy, offerUpdate, problem, type Choice } from "../components/ask.js";
+import { ask, askPermission, askWider, busy, downloading, offerUpdate, problem, type Choice } from "../components/ask.js";
 import { pickFile } from "../components/files.js";
 import { confirmQuit } from "../components/quit.js";
 import { updateNews } from "../components/news.js";
@@ -125,7 +125,7 @@ async function tell(update: UpdateReport, ticker: Ticker): Promise<void> {
   }
   if (accept.length) {
     try {
-      news.push(...updateNews(lang, await busy(lang, workshopUpdate(accept))));
+      news.push(...updateNews(lang, await downloading(lang, workshopUpdate(accept))));
     } catch (error) {
       news.push(problem(lang, error));
     }

@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "carmesh"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "carpaint"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "bcdec_rs",
  "carmesh",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "carread"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "flate2",
  "gtcore",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "carrender"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "gltf",
  "image",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "discbox"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "gtcar",
  "gtcore",
@@ -1681,7 +1681,7 @@ dependencies = [
 
 [[package]]
 name = "gt-build"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "discbox",
  "flate2",
@@ -1699,7 +1699,7 @@ dependencies = [
 
 [[package]]
 name = "gtcar"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "bcdec_rs",
  "bevy_mikktspace",
@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "gtcore"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "aes",
  "cbc",
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "gttrack"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "bcdec_rs",
  "libm",
@@ -1824,7 +1824,7 @@ dependencies = [
 
 [[package]]
 name = "hdart"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "resvg",
  "zip",
@@ -1832,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "hdtracks"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "bcdec_rs",
  "crc32fast",
@@ -2422,7 +2422,7 @@ dependencies = [
 
 [[package]]
 name = "launcher"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "carpaint",
  "discbox",
@@ -3600,7 +3600,7 @@ dependencies = [
 
 [[package]]
 name = "sandbox"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -4807,7 +4807,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "trackmake"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "libm",
  "serde",
@@ -4815,7 +4815,7 @@ dependencies = [
 
 [[package]]
 name = "trackprep"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "fs4",
  "gtcore",
@@ -5769,7 +5769,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workshop-client"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "gtcore",
  "rustls",

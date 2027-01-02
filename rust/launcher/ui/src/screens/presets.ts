@@ -1,6 +1,6 @@
 // Presets: which mods are on, in what order, with which save. Choose one, make one, share one.
 
-import { ask, busy, confirmInstall, problem } from "../components/ask.js";
+import { ask, busy, confirmInstall, downloading, problem } from "../components/ask.js";
 import { hints } from "../components/hints.js";
 import { askText } from "../components/keyboard.js";
 import { loadStrings, localize, t, type Lang } from "../i18n.js";
@@ -151,7 +151,7 @@ async function paste(): Promise<void> {
     if (!name?.trim()) return;
     const save = await askSave();
     if (!save) return;
-    const { unsigned } = await busy(lang, applyCode(code, name, save.from));
+    const { unsigned } = await downloading(lang, applyCode(code, name, save.from));
     if (unsigned.length) {
       await ask(lang, t(lang, "code.title"), [t(lang, "play.unsigned", { names: unsigned.join(", ") })], [{ value: true, key: "close" }]);
     }

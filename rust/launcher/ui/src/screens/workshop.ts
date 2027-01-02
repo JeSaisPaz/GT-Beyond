@@ -2,7 +2,7 @@
 // and sending your own. Everything the server says reaches the page as text only.
 
 import { areaWords } from "../components/areas.js";
-import { ask, askPermission, askWider, busy, confirmInstall, offerUpdate, problem, reason } from "../components/ask.js";
+import { ask, askPermission, askWider, busy, confirmInstall, downloading, offerUpdate, problem, reason } from "../components/ask.js";
 import { pickFile } from "../components/files.js";
 import { hints } from "../components/hints.js";
 import { askText } from "../components/keyboard.js";
@@ -285,7 +285,7 @@ async function allow(added: Named[], prompt: PermissionPrompt | null): Promise<v
 function install(mod: RemoteCard): Promise<void> {
   return intoPreset(async () => {
     if (!(await confirmInstall(lang, await busy(lang, workshopPlan(mod.id))))) return;
-    const { added, prompt } = await busy(lang, workshopInstall(mod.id));
+    const { added, prompt } = await downloading(lang, workshopInstall(mod.id));
     await allow(added, prompt);
     await showAgain();
   });
@@ -306,7 +306,7 @@ async function update(): Promise<void> {
     const updated = new Set<string>();
     const unsigned = new Set<string>();
     for (;;) {
-      const report = await busy(lang, workshopUpdate(accept));
+      const report = await downloading(lang, workshopUpdate(accept));
       report.updated.forEach((id) => updated.add(id));
       report.unsigned?.forEach((id) => unsigned.add(id));
       const all = { ...report, updated: [...updated], unsigned: [...unsigned] };
@@ -428,7 +428,7 @@ async function send(): Promise<void> {
   if (!go) return;
   try {
     say("");
-    const sent = await busy(lang, workshopPublish(folder));
+    const sent = await downloading(lang, workshopPublish(folder));
     await publishing();
     const state = t(lang, `workshop.review.${sent.review_state}`, { reason: sent.review_reason ?? "" });
     say(t(lang, "workshop.sent", { name: `${sent.id} ${sent.version}`, state }));
